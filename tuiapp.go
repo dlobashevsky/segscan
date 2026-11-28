@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"io"
 	"os"
@@ -23,11 +24,20 @@ type tuiParams struct {
 	bpc, minlen  string
 	showAllowed  bool
 	previewLines int
+	llm          bool   // scores from a local LLM, in the background
+	llmURL       string // llama-server
+	llmJobs      string // requests in flight (llama-server -np)
+}
+
+func defaultTUIParams() tuiParams {
+	return tuiParams{previewLines: 3, llmURL: "http://127.0.0.1:8080", llmJobs: "2"}
 }
 
 func cmdTUI(args []string) {
 	fs, c := flags("tui")
 	now := fs.Bool("now", false, "scan at once, without the launch screen")
+	llm := fs.Bool("llm", false, "score the findings with a local LLM in the background")
+	llmURL := fs.String("llm-url", "", "llama-server address (default: the last one used, or http://127.0.0.1:8080)")
 	fs.Parse(args)
 	c.finish(fs)
 	if !isTerminal(0) || !isTerminal(1) {
@@ -49,6 +59,12 @@ func cmdTUI(args []string) {
 	if c.set["minlen"] {
 		p.minlen = strconv.Itoa(c.o.MinLen)
 	}
+	if *llm {
+		p.llm = true
+	}
+	if *llmURL != "" {
+		p.llmURL = *llmURL
+	}
 
 	t, err := openTTY()
 	if err != nil {
@@ -64,8 +80,12 @@ func cmdTUI(args []string) {
 		}
 	}
 	saveTUIParams(p)
-	app := &tuiApp{c: c, m: m, top: top, allowPath: allowPath, p: p, t: t}
+	app := &tuiApp{c: c, m: m, top: top, allowPath: allowPath, p: p, t: t, llmCh: make(chan llmResult, 64)}
+	if p.llm {
+		app.llmCache = openLLMCache(gitPathOf("segscan-llm.cache"))
+	}
 	app.run()
+	app.stopLLM()
 }
 
 // ---------- the terminal ----------
@@ -321,6 +341,9 @@ func (t *tty) launch(p tuiParams) (tuiParams, bool) {
 		{"minlen", &p.minlen, nil, "minimum length of a finding; empty: the default"},
 		{"show allowed", nil, &p.showAllowed, "also list findings whose fp is in the allowlist, dimmed"},
 		{"preview lines", &pl, nil, "lines shown above and below the finding"},
+		{"llm", nil, &p.llm, "score the findings with a local LLM (llama-server), in the background"},
+		{"llm server", &p.llmURL, nil, "address of llama-server (contrib/llm-review has a docker-compose.yml)"},
+		{"llm jobs", &p.llmJobs, nil, "requests in flight: llama-server's -np"},
 	}
 	cur, editing := 0, false
 	for {
@@ -419,6 +442,92 @@ type tuiApp struct {
 	t         *tty
 	s         *tuiState
 	lines     map[string][]string
+
+	// The llm column: runLLM in the background, one generation per scan.
+	llmCh                      chan llmResult
+	llmGen                     int
+	llmCancel                  func()
+	llmCache                   *llmCache
+	llmTotal, llmDone, llmErrs int
+	llmFatal                   string
+}
+
+// next waits for a key, a resize or an llm score; a score is applied here
+// and gives "llm", for a redraw.
+func (a *tuiApp) next() (string, bool) {
+	select {
+	case k, ok := <-a.t.keys:
+		return k, ok
+	case <-a.t.winch:
+		return "resize", true
+	case r := <-a.llmCh:
+		a.llmApply(r)
+		return "llm", true
+	}
+}
+
+// startLLM scores the rows of a new scan; the run of the scan before stops.
+func (a *tuiApp) startLLM(prompts [][]llmMessage) {
+	a.stopLLM()
+	a.llmGen++
+	a.llmTotal, a.llmDone, a.llmErrs, a.llmFatal = 0, 0, 0, ""
+	if !a.p.llm || a.llmCache == nil {
+		return
+	}
+	for _, p := range prompts {
+		if p != nil {
+			a.llmTotal++
+		}
+	}
+	if a.llmTotal > 0 {
+		ctx, cancel := context.WithCancel(context.Background())
+		a.llmCancel = cancel
+		jobs, _ := strconv.Atoi(strings.TrimSpace(a.p.llmJobs))
+		go runLLM(ctx, a.p.llmURL, jobs, a.llmGen, prompts, a.llmCache, a.llmCh)
+	}
+	a.llmStatus()
+}
+
+func (a *tuiApp) stopLLM() {
+	if a.llmCancel != nil {
+		a.llmCancel()
+		a.llmCancel = nil
+	}
+}
+
+func (a *tuiApp) llmApply(r llmResult) {
+	if r.gen != a.llmGen {
+		return // from the scan before
+	}
+	switch {
+	case r.index < 0:
+		a.llmFatal = r.err.Error()
+	case r.err != nil:
+		a.llmErrs++
+	default:
+		a.llmDone++
+		if r.index < len(a.s.rows) {
+			a.s.rows[r.index].llm, a.s.rows[r.index].hasLLM = r.score, true
+			if a.s.sortMode == sortLLM {
+				a.s.rebuild()
+			}
+		}
+	}
+	a.llmStatus()
+}
+
+func (a *tuiApp) llmStatus() {
+	switch {
+	case !a.p.llm || a.llmTotal == 0:
+		a.s.llmStatus = ""
+	case a.llmFatal != "":
+		a.s.llmStatus = "llm: " + a.llmFatal
+	default:
+		a.s.llmStatus = fmt.Sprintf("llm %d/%d", a.llmDone, a.llmTotal)
+		if a.llmErrs > 0 {
+			a.s.llmStatus += fmt.Sprintf(" (%d failed)", a.llmErrs)
+		}
+	}
 }
 
 func (a *tuiApp) run() {
@@ -427,7 +536,7 @@ func (a *tuiApp) run() {
 		a.s.w, a.s.h = a.t.size()
 		a.s.clamp()
 		a.t.draw(a.s.render())
-		k, ok := a.t.next()
+		k, ok := a.next()
 		if !ok {
 			return
 		}
@@ -487,6 +596,7 @@ func (a *tuiApp) scan() {
 	}
 	allow := loadAllow(a.c.allow, !a.c.noDef)
 	var rows []*tuiRow
+	var prompts [][]llmMessage // the llm prompt of each row, nil: no question
 	hashes := map[string]string{}
 	pem := map[string]bool{}
 	outside := 0
@@ -516,6 +626,7 @@ func (a *tuiApp) scan() {
 		if bytes.Contains(data, []byte("-----BEGIN ")) && bytes.Contains(data, []byte("PRIVATE KEY")) {
 			pem[rp] = true
 		}
+		var lines [][]byte // split once a row of the file needs a prompt
 		sc.out = func(x Finding) {
 			fp := x.FP()
 			if fpFiles[fp] == nil {
@@ -526,7 +637,24 @@ func (a *tuiApp) scan() {
 			if allowed && !a.p.showAllowed {
 				return
 			}
-			rows = append(rows, &tuiRow{f: x, file: rp, fp: fp, allowed: allowed})
+			row := &tuiRow{f: x, file: rp, fp: fp, allowed: allowed}
+			var prompt []llmMessage
+			switch {
+			case !a.p.llm:
+			case x.Kind == kindPEM:
+				row.llm, row.hasLLM = 1, true // a private key: nothing to ask
+			default:
+				if lines == nil {
+					lines = bytes.Split(data, []byte("\n"))
+				}
+				var line []byte
+				if x.Line >= 1 && x.Line <= len(lines) {
+					line = bytes.TrimRight(lines[x.Line-1], "\r")
+				}
+				prompt = llmPrompt(rp, x, line)
+			}
+			rows = append(rows, row)
+			prompts = append(prompts, prompt)
 		}
 		sc.rel = rp
 		sc.data(f, data)
@@ -550,6 +678,7 @@ func (a *tuiApp) scan() {
 		msgs = append(msgs, fmt.Sprintf("%d file(s) outside the repository left out", outside))
 	}
 	a.s.msg = strings.Join(msgs, "; ")
+	a.startLLM(prompts) // the scores fill in as they come
 }
 
 func (a *tuiApp) source(f string) []string {
@@ -586,7 +715,7 @@ func (a *tuiApp) save() {
 	for a.s.dialog != nil {
 		a.s.w, a.s.h = a.t.size()
 		a.t.draw(a.s.render())
-		k, ok := a.t.next()
+		k, ok := a.next()
 		if !ok {
 			return
 		}
@@ -692,8 +821,12 @@ func printApply(r applyResult, err error) {
 
 // ---------- settings: segscan-tui in the git directory ----------
 
-func tuiParamsPath() string {
-	p, err := gitOut("rev-parse", "--git-path", "segscan-tui")
+func tuiParamsPath() string { return gitPathOf("segscan-tui") }
+
+// gitPathOf is a file in the git directory (local, never committed; in a
+// linked worktree .git is a file), "" outside git.
+func gitPathOf(name string) string {
+	p, err := gitOut("rev-parse", "--git-path", name)
 	if err != nil {
 		return ""
 	}
@@ -703,7 +836,7 @@ func tuiParamsPath() string {
 func loadTUIParams() tuiParams {
 	data, err := os.ReadFile(tuiParamsPath())
 	if err != nil {
-		return tuiParams{previewLines: 3}
+		return defaultTUIParams()
 	}
 	return parseTUIParams(data)
 }
@@ -711,7 +844,7 @@ func loadTUIParams() tuiParams {
 // parseTUIParams reads segscan-tui. The paths value is taken as written
 // after "= ": a trailing "\ " is an escaped space of a name.
 func parseTUIParams(data []byte) tuiParams {
-	p := tuiParams{previewLines: 3}
+	p := defaultTUIParams()
 	for _, l := range strings.Split(string(data), "\n") {
 		k, v, ok := strings.Cut(l, "=")
 		if !ok {
@@ -732,6 +865,12 @@ func parseTUIParams(data []byte) tuiParams {
 			if n, err := strconv.Atoi(v); err == nil && n > 0 {
 				p.previewLines = n
 			}
+		case "llm":
+			p.llm = v == "yes"
+		case "llm_url":
+			p.llmURL = v
+		case "llm_jobs":
+			p.llmJobs = v
 		}
 	}
 	return p
@@ -755,8 +894,12 @@ func encodeTUIParams(p tuiParams) string {
 		paths = "" // a line of its own would end the value: not kept
 	}
 	clean := func(s string) string { return strings.NewReplacer("\r", "", "\n", "").Replace(s) }
-	return fmt.Sprintf("# segscan tui settings\npaths = %s\nbpc = %s\nminlen = %s\nshow_allowed = %s\npreview_lines = %d\n",
-		paths, clean(p.bpc), clean(p.minlen), yes, p.previewLines)
+	llm := "no"
+	if p.llm {
+		llm = "yes"
+	}
+	return fmt.Sprintf("# segscan tui settings\npaths = %s\nbpc = %s\nminlen = %s\nshow_allowed = %s\npreview_lines = %d\nllm = %s\nllm_url = %s\nllm_jobs = %s\n",
+		paths, clean(p.bpc), clean(p.minlen), yes, p.previewLines, llm, clean(p.llmURL), clean(p.llmJobs))
 }
 
 // splitPaths splits the paths field at white space; "..." and a backslash

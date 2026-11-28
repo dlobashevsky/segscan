@@ -103,6 +103,13 @@ hash and the score only, never the text:
 
     segscan scan -json . | llm-review -cache .git/segscan-llm.cache
 
+`segscan tui -llm` uses the same prompt, context defaults and cache file,
+so scores from either one are not asked for again in the other (with the
+default instruction, no examples and the default context settings). The
+TUI names files by their path from the repository top; run llm-review
+from there for the keys to match. When the prompt changes here, change
+`llm.go` of segscan as well.
+
 ## Evaluation against the allowlist
 
 The fingerprints in the allowlist are false positives someone has already

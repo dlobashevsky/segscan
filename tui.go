@@ -64,6 +64,7 @@ type tuiState struct {
 	fpHere   map[string]bool    // a, by fpHereKey: the fingerprint in that file
 
 	previewLines int
+	llmStatus    string // "llm 12/40", or why there are no scores
 	w, h         int
 	msg          string
 	dialog       *tuiDialog
@@ -698,6 +699,9 @@ func (s *tuiState) render() []string {
 	}
 	if s.onlyFile != "" {
 		head += "   file " + s.onlyFile
+	}
+	if s.llmStatus != "" {
+		head += "   " + s.llmStatus
 	}
 	out = append(out, ansiBold+fit(head+"   ? keys", w)+ansiReset)
 

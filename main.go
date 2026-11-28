@@ -28,7 +28,7 @@ const usage = `segscan - statistical secret scanner
                                         fingerprints (everywhere or in some files), files -> allowlist
   segscan ignore [-n] [-history] FILE...
                                         files -> .gitignore, and out of the index
-  segscan tui [-now] [path...]          review the findings in a terminal and mark actions
+  segscan tui [-now] [-llm] [path...]    review the findings in a terminal and mark actions
   segscan scan  [flags] [-scanall] [path...|-]
                                         scan files (in git: tracked and untracked, not
                                         ignored, not .sec/; -scanall: every file)

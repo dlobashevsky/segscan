@@ -1,9 +1,9 @@
 # segscan tui: reviewing findings before a commit
 
-Status: **stage 1 implemented, except the LLM column** (`segscan tui`,
-`tui.go`, `tuiapp.go`). Not yet: LLM scores in the background (next),
-action `K` (stage 2), secret files (stage 3), and the `preview_width` and
-`mask` settings. The open questions are at the end.
+Status: **stage 1 implemented** (`segscan tui`, `tui.go`, `tuiapp.go`,
+`llm.go`). Not yet: action `K` (stage 2), secret files (stage 3), the
+context settings of the LLM, and the `preview_width` and `mask` settings.
+The open questions are at the end.
 
 ## Goal
 
@@ -45,7 +45,10 @@ The launch screen shows the parameters and lets you edit them:
 - `-bpc` and `-minlen`, with the values from `.sec/config` by default;
 - show allowed findings (a scan with the `path:` lines of the allowlist
   only);
-- LLM: on or off, server address, context settings.
+- LLM: on or off, server address, requests in flight (`-np` of
+  llama-server); `-llm` and `-llm-url` set them from the command line. The
+  context is llm-review's default (`-k 3 -minctx 24 -maxctx 200 -maxline
+  200 -maxfind 120`); settings for it are still to come.
 
 The last used parameters are kept in `segscan-tui` in the git directory
 (local, never committed; found with `git rev-parse --git-path`, since in a
@@ -59,9 +62,13 @@ linked worktree `.git` is a file), together with the display settings:
 
 **LLM.** Scoring runs in the background, at about 50 findings a minute on
 the CPU. The list appears at once with bpc only, and the scores fill in as
-they arrive. Scores are cached in `segscan-llm.cache` in the git directory. The cache key
-includes the context, so a rescan asks the model only about findings that
-are new or whose line changed.
+they arrive; the header counts them (`llm 12/40`, failures, or why there
+are none: no server). Private keys get 1 without a question. Scores are
+cached in `segscan-llm.cache` in the git directory, scores only, never the
+text. The cache key is the model and the whole prompt, so a rescan asks the
+model only about findings that are new or whose line changed. The prompt,
+the context and the cache file are those of `contrib/llm-review`: the two
+share the cache. A rescan stops the questions of the scan before.
 
 ## 3. List
 
