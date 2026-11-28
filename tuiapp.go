@@ -82,7 +82,10 @@ func cmdTUI(args []string) {
 	saveTUIParams(p)
 	app := &tuiApp{c: c, m: m, top: top, allowPath: allowPath, p: p, t: t, llmCh: make(chan llmResult, 64)}
 	if p.llm {
-		app.llmCache = openLLMCache(gitPathOf("segscan-llm.cache"))
+		var err error
+		if app.llmCache, err = openLLMCache(gitPathOf("segscan-llm.cache")); err != nil {
+			app.llmCacheErr = "cache not kept: " + err.Error()
+		}
 	}
 	app.run()
 	app.stopLLM()
@@ -450,6 +453,7 @@ type tuiApp struct {
 	llmCache                   *llmCache
 	llmTotal, llmDone, llmErrs int
 	llmFatal                   string
+	llmCacheErr                string // the cache works in memory only, and why
 }
 
 // next waits for a key, a resize or an llm score; a score is applied here
@@ -527,6 +531,9 @@ func (a *tuiApp) llmStatus() {
 		if a.llmErrs > 0 {
 			a.s.llmStatus += fmt.Sprintf(" (%d failed)", a.llmErrs)
 		}
+	}
+	if a.s.llmStatus != "" && a.llmCacheErr != "" {
+		a.s.llmStatus += "; " + a.llmCacheErr
 	}
 }
 

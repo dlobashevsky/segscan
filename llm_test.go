@@ -87,7 +87,10 @@ func TestRunLLM(t *testing.T) {
 		nil, // a private key: not asked
 		{{"system", llmSystem}, {"user", "a no one"}},
 	}
-	cache := openLLMCache(cachePath)
+	cache, err := openLLMCache(cachePath)
+	if err != nil {
+		t.Fatal(err)
+	}
 	ch := make(chan llmResult, 8)
 	runLLM(context.Background(), srv.URL, 2, 7, prompts, cache, ch)
 	cache.close()
@@ -110,7 +113,7 @@ func TestRunLLM(t *testing.T) {
 		t.Errorf("cache mode %v", st.Mode().Perm())
 	}
 	// A second run: from the cache, the model is not asked again.
-	cache = openLLMCache(cachePath)
+	cache, _ = openLLMCache(cachePath)
 	runLLM(context.Background(), srv.URL, 2, 8, prompts, cache, ch)
 	cache.close()
 	if got := collect(t, ch, 2); got[0].score < 0.8 || got[2].score > 0.2 || asked != 2 {
@@ -120,7 +123,7 @@ func TestRunLLM(t *testing.T) {
 
 func TestRunLLMNoServer(t *testing.T) {
 	ch := make(chan llmResult, 1)
-	runLLM(context.Background(), "http://127.0.0.1:1", 1, 3, [][]llmMessage{{{"user", "x"}}}, openLLMCache(""), ch)
+	runLLM(context.Background(), "http://127.0.0.1:1", 1, 3, [][]llmMessage{{{"user", "x"}}}, cacheOf(""), ch)
 	r := <-ch
 	if r.index != -1 || r.gen != 3 || r.err == nil || !strings.Contains(r.err.Error(), "llama-server") {
 		t.Errorf("%+v", r)
@@ -143,7 +146,7 @@ func TestRunLLMCancel(t *testing.T) {
 	done := make(chan struct{})
 	ch := make(chan llmResult)
 	go func() {
-		runLLM(ctx, srv.URL, 1, 1, [][]llmMessage{{{"user", "x"}}, {{"user", "y"}}}, openLLMCache(""), ch)
+		runLLM(ctx, srv.URL, 1, 1, [][]llmMessage{{{"user", "x"}}, {{"user", "y"}}}, cacheOf(""), ch)
 		close(done)
 	}()
 	time.Sleep(100 * time.Millisecond)
@@ -176,5 +179,26 @@ func TestTUILLMApply(t *testing.T) {
 	a.llmApply(llmResult{gen: 2, index: -1, err: os.ErrNotExist})
 	if !strings.HasPrefix(a.s.llmStatus, "llm: ") {
 		t.Errorf("fatal: %q", a.s.llmStatus)
+	}
+}
+
+func cacheOf(path string) *llmCache { c, _ := openLLMCache(path); return c }
+
+// A cache that cannot be written still works in memory, and says why.
+func TestLLMCacheNotKept(t *testing.T) {
+	dir := t.TempDir() // a directory where the file should be
+	c, err := openLLMCache(dir)
+	if err == nil || c == nil {
+		t.Fatalf("cache over a directory: %v", err)
+	}
+	c.put("k", 0.5)
+	if s, ok := c.get("k"); !ok || s != 0.5 {
+		t.Errorf("in memory: %v %v", s, ok)
+	}
+	a := &tuiApp{p: tuiParams{llm: true}, s: newTUIState(testRows()), llmCacheErr: "cache not kept: " + err.Error()}
+	a.llmGen, a.llmTotal = 1, 2
+	a.llmStatus()
+	if !strings.Contains(a.s.llmStatus, "cache not kept") {
+		t.Errorf("status %q", a.s.llmStatus)
 	}
 }

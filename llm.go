@@ -243,12 +243,18 @@ type llmCache struct {
 	fh *os.File
 }
 
-func openLLMCache(path string) *llmCache {
+// openLLMCache reads the cache and opens it for appending. On an error the
+// cache still works, in memory only, and the error says why it is not kept.
+func openLLMCache(path string) (*llmCache, error) {
 	c := &llmCache{m: map[string]float64{}}
 	if path == "" {
-		return c
+		return c, nil
 	}
-	if data, err := os.ReadFile(path); err == nil {
+	data, err := os.ReadFile(path)
+	if err != nil && !os.IsNotExist(err) {
+		return c, err
+	}
+	if err == nil {
 		for _, l := range bytes.Split(data, []byte("\n")) {
 			var cl struct {
 				K string  `json:"k"`
@@ -259,10 +265,12 @@ func openLLMCache(path string) *llmCache {
 			}
 		}
 	}
-	if fh, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600); err == nil {
-		c.fh = fh
+	fh, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		return c, err
 	}
-	return c
+	c.fh = fh
+	return c, nil
 }
 
 func (c *llmCache) get(k string) (float64, bool) {
