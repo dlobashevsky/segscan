@@ -31,7 +31,7 @@ Exit code: 0 clean, 1 findings, 2 error.
 
 ## Reviewing in a terminal
 
-    segscan tui [-now] [path...]
+    segscan tui [-now] [-llm] [-llm-url URL] [path...]
 
 A screen with the findings above and the lines around the current one
 below, the finding highlighted. Mark what to do with each, then save:
@@ -52,8 +52,10 @@ Nothing is written before a save. A file changed since the scan keeps its
 marks unapplied. After a save, in a `.sec/` repository, the result of
 `segscan check` is shown. The launch screen (skipped with `-now`) sets the
 paths, `-bpc`, `-minlen`, whether to list findings already in the
-allowlist, and the preview size; they are kept in `segscan-tui` in the git
-directory. The same actions without a terminal: `segscan allow` and
+allowlist, the preview size and the LLM column; they are kept in
+`segscan-tui` in the git directory. With the LLM on (`-llm`, a llama-server
+as in `contrib/llm-review`), the list comes at once and the llm column
+fills in the background, sharing llm-review's cache; `s` sorts by it. The same actions without a terminal: `segscan allow` and
 `segscan ignore` (below). Linux only for now. Details: [docs/tui.md](docs/tui.md).
 
 ## Output
