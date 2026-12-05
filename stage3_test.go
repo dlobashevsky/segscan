@@ -937,3 +937,17 @@ func TestCLIImportQuarantineDirs(t *testing.T) {
 		t.Errorf("a non-empty quarantined directory in the way: exit %d %s", code, errs)
 	}
 }
+
+func TestCLIImportHandPlaceholderScope(t *testing.T) {
+	r, _ := newKSRepo(t)
+	r.setKey("n2only", "Zx81kq9PmW3vT7bRq2", "-base58", "-scope", "nodes/n2/**")
+	live := t.TempDir()
+	src := mkLive(t, live, "etc/s.conf", "x=1\n")
+	r.must("segscan", "import", "-node", "n1", src)
+	q := filepath.Join(r.dir, ".git", quarDir, "files/nodes/n1"+src)
+	os.WriteFile(q, []byte("x="+placeholderOf(r, "n2only")+"\n"), 0o600)
+	out, _, code := r.run("segscan", "import", "-apply")
+	if code != 1 || !strings.Contains(out, "1\t3\tnames\tkey n2only used outside its scope") {
+		t.Errorf("hand-written placeholder outside its scope: exit %d\n%s", code, out)
+	}
+}

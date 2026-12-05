@@ -665,6 +665,18 @@ func reviewQuarantine(r *repoView, filter []string, o importOpts, apply bool) {
 				add(0, 0, "roundtrip", "the result does not expand back to the quarantined file")
 				break
 			}
+			// Every placeholder in the result, hand-written ones included,
+			// must be used inside its key's scope, as check requires.
+			for no, line := range bytes.Split(rep.out, []byte("\n")) {
+				good, _ := parsePlaceholders(line)
+				for _, ph := range good {
+					if k := r.names.ByName[ph.Name]; k != nil && len(k.Scope) > 0 {
+						if _, ok := matchAny(k.Scope, e.RP); !ok {
+							add(no+1, ph.Col+1, "names", "key %s used outside its scope (%s)", ph.Name, strings.Join(k.Scope, ","))
+						}
+					}
+				}
+			}
 			found, _ := matcher.knownFindings(e.RP, rep.out)
 			for _, f := range found {
 				add(f.Line, f.Col, ckKnown, "%s is left after replacement", f.Msg)
