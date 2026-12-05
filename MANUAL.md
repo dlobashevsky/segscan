@@ -192,6 +192,7 @@ Every form a chain produces is at most 64 KiB.
     skip_uuids  = all
     binary      = scan
     hook_scan   = warn
+    push_scan   = block
     scan_bpc    = 4.5
     scan_minlen = 12
     forbid      = .htpasswd*, *.key, id_rsa*, id_ed25519*, id_ecdsa*
@@ -204,6 +205,7 @@ Every form a chain produces is at most 64 KiB.
 | `skip_uuids` | `all` (placeholders and bare UUIDs are not scored by the statistical scan), `placeholders`, `off` |
 | `binary` | `scan` or `skip`, for the statistical scan (stage 5); check 6 always reads binary files |
 | `hook_scan` | the statistical part of the pre-commit hook: `warn` (print, do not block), `block`, `off` |
+| `push_scan` | the statistical part of the pre-push hook: `block` (the default), `warn`, `off` (section 12) |
 | `hook_model` | `segscan model check` of a staged `.sec/segscan.model` that differs from `HEAD`'s: `off` (default), `warn`, `block` |
 | `scan_bpc` | statistical scan (`scan`, `diff`, `hook`, `calib`): report only findings with at least this many bits per char; `-bpc` wins. Our base58 keys score 5 and more; pick the value from the `bits_per_char` column of `segscan scan` on your repository. Default: no limit |
 | `scan_minlen` | statistical scan: ignore random-looking strings shorter than this; `-minlen` wins. Short demo passwords go with 10-12. Default 6 |
@@ -529,11 +531,34 @@ Example:
   The hook reads `.sec/config`, `.sec/allow` and `.sec/segscan.model` from
   the index, not the working tree, so it judges exactly what is committed.
 
-- **pre-push**: `segscan check -range` over every pushed commit that the
-  destination does not have yet (it asks the remote with `git ls-remote`,
-  and checks the whole history if that fails). Deleting a remote ref is
-  not checked. A pushed ref that is not a commit (a tag on a blob) is
-  refused, because it cannot be checked.
+- **pre-push**: for every pushed commit that the destination does not
+  have yet (it asks the remote with `git ls-remote`, and checks the whole
+  history if that fails):
+  - `segscan check -range`, the blocking checks;
+  - the statistical scan of the lines those commits add, with the
+    `.sec/config`, `.sec/allow` and `.sec/segscan.model` of the pushed tip.
+    With `push_scan = block`, the default, a finding stops the push:
+
+        segscan: refs/heads/main: 1 suspicious fragment(s) in the pushed commits, push blocked (push_scan = block).
+
+    A key in a commit (level 2) is still local; pushed (level 3) it has to
+    be rotated. So the pre-commit hook may only warn while the allowlist
+    is being built up, but the push is where an unexamined finding stops.
+    Not a secret: add its fp to `.sec/allow` (`segscan allow fp FP`) in a
+    new commit and push again; the tip's allowlist counts. A secret:
+    rewrite the commit that added it before pushing (`git rebase -i`, or
+    `git reset` and commit again), and rotate the key if it left the
+    machine. `push_scan = warn` only prints, `off` skips the scan.
+
+  Deleting a remote ref is not checked. A pushed ref that is not a commit
+  (a tag on a blob) is refused, because it cannot be checked.
+
+The hooks are thin: the pre-push hook is `exec segscan hook -push "$1"`, the
+logic is in segscan. After upgrading segscan, run `segscan init -hooks` in
+each repository and commit `.sec/hooks/`: it rewrites the hooks that differ
+from the current ones and touches nothing else. A repository whose pre-push
+hook still calls `segscan check -range` itself gets only the blocking
+checks at push time.
 
 `git commit --no-verify` and `git push --no-verify` skip the hooks. Do that
 only knowingly; `segscan check -all` finds afterwards what slipped through.
