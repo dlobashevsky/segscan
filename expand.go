@@ -375,24 +375,123 @@ func planNode(r *repoView, ks *keystore, root string, filter []string) ([]*expan
 	return items, errs
 }
 
+// planSubtree: every regular file and symlink below the repository
+// directory from, at its path relative to from, placeholders resolved. No
+// manifest: the files are 0600, the links links, as -to writes them anyway.
+func planSubtree(r *repoView, ks *keystore, from string, filter []string) ([]*expandItem, []string) {
+	from = strings.Trim(cleanRel(from), "/")
+	switch {
+	case from == "" || from == "." || from == ".." || strings.HasPrefix(from, "../"):
+		die(fmt.Errorf("-from %q: give a directory inside the repository", from))
+	case from == ".git" || strings.HasPrefix(from, ".git/") || from == secDir || strings.HasPrefix(from, secDir+"/"):
+		die(fmt.Errorf("-from %s: not .git or %s", from, secDir))
+	}
+	if _, under := r.cfg.nodeRoot(from + "/x"); under || r.cfg.isNodeRoot(from) {
+		die(fmt.Errorf("-from %s: it is in a node tree, which has a manifest: use -node", from))
+	}
+	var items []*expandItem
+	var errs []string
+	var walk func(rel string)
+	walk = func(rel string) {
+		dfd, err := walkDirs(r.fd, path.Join(from, rel), false)
+		if err != nil {
+			errs = append(errs, path.Join(from, rel)+": "+err.Error())
+			return
+		}
+		defer syscall.Close(dfd)
+		names, err := listDir(dfd)
+		if err != nil {
+			errs = append(errs, path.Join(from, rel)+": "+err.Error())
+			return
+		}
+		sort.Strings(names)
+		for _, n := range names {
+			sub := path.Join(rel, n)
+			rp := path.Join(from, sub)
+			st, err := lstatAt(dfd, n)
+			if err != nil {
+				errs = append(errs, rp+": "+err.Error())
+				continue
+			}
+			node := "/" + sub
+			it := &expandItem{node: node, target: node}
+			isDir := st.Mode&syscall.S_IFMT == syscall.S_IFDIR
+			// Only what the paths select is read: a broken file elsewhere
+			// does not stop the part asked for.
+			if !subtreeSelected(node, isDir, filter) {
+				continue
+			}
+			switch st.Mode & syscall.S_IFMT {
+			case syscall.S_IFDIR:
+				walk(sub)
+				continue
+			case syscall.S_IFLNK:
+				t, err := readlinkAt(dfd, n)
+				if err != nil {
+					errs = append(errs, rp+": "+err.Error())
+					continue
+				}
+				it.entry, it.data = &mEntry{Path: rp, Type: "l"}, []byte(t)
+			case syscall.S_IFREG:
+				data, _, err := r.read(rp)
+				if err != nil {
+					errs = append(errs, rp+": "+err.Error())
+					continue
+				}
+				out, perrs := expandText(data, rp, r.names, ks.keys)
+				errs = append(errs, perrs...)
+				it.entry, it.data = &mEntry{Path: rp, Type: "f"}, out
+			default:
+				errs = append(errs, rp+": not a regular file, directory or symlink")
+				continue
+			}
+			items = append(items, it)
+		}
+	}
+	walk("")
+	if len(items) == 0 && len(errs) == 0 {
+		errs = append(errs, from+": no files")
+	}
+	return items, errs
+}
+
+// subtreeSelected: node is selected by a path, or (a directory) may hold
+// something selected below it.
+func subtreeSelected(node string, isDir bool, filter []string) bool {
+	if len(filter) == 0 {
+		return true
+	}
+	for _, f := range filter {
+		f = "/" + strings.Trim(f, "/")
+		if f == "/" || node == f || strings.HasPrefix(node, f+"/") || isDir && strings.HasPrefix(f, node+"/") {
+			return true
+		}
+	}
+	return false
+}
+
 // ---------- the command ----------
 
 func cmdExpand(args []string) {
 	fs := flag.NewFlagSet("expand", flag.ExitOnError)
 	dry := fs.Bool("n", false, "list what would change, write nothing")
 	node := fs.String("node", "", "the node to expand (a directory under roots)")
+	from := fs.String("from", "", "instead of -node: every file below this repository directory (no manifest; a container's .etc)")
 	to := fs.String("to", "", "write the files under this directory, outside the repository (mode 0600, directories 0700)")
 	install := fs.String("install", "", "install onto this root (not implemented yet)")
 	fs.Parse(args)
 	if *install != "" {
 		die(fmt.Errorf("expand -install is not implemented yet; use -to and your deploy tool"))
 	}
-	if *to == "" || *node == "" {
-		die(fmt.Errorf("usage: segscan expand [-n] -node <node> -to <dir> [path...]"))
+	if *to == "" || (*node == "") == (*from == "") {
+		die(fmt.Errorf("usage: segscan expand [-n] (-node <node> | -from <repo dir>) -to <dir> [path...]"))
 	}
 	r := openRepo()
 	defer syscall.Close(r.fd)
-	root := nodeRootFor(r, *node)
+	root := ""
+	if *node != "" {
+		root = nodeRootFor(r, *node)
+	}
 	dir, err := filepath.Abs(*to)
 	if err != nil {
 		die(err)
@@ -405,7 +504,13 @@ func cmdExpand(args []string) {
 	}
 	ks := mustKeystore(r.top, r.cfg, false, false)
 	defer ks.close()
-	items, errs := planNode(r, ks, root, fs.Args())
+	var items []*expandItem
+	var errs []string
+	if *from != "" {
+		items, errs = planSubtree(r, ks, *from, fs.Args())
+	} else {
+		items, errs = planNode(r, ks, root, fs.Args())
+	}
 	if len(errs) > 0 {
 		for _, e := range errs {
 			fmt.Fprintln(os.Stderr, "segscan:", e)

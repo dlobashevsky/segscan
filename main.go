@@ -51,7 +51,7 @@ Configuration repositories (a .sec/ directory, see DESIGN.md):
                                         blocking checks: placeholders, names, manifest,
                                         forbidden paths, private keys, and with the
                                         keystore known values (default: working tree)
-  segscan expand [-n] -node N -to DIR [path...]
+  segscan expand [-n] (-node N | -from REPO/DIR) -to DIR [path...]
                                         the node's files with placeholders resolved   (keystore)
   segscan import [-n] (-node N | -map SRC=DST) [-list FILE] [-secret NAME] /path...
                                         live files -> quarantine in .git, as they are
