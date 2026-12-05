@@ -1063,6 +1063,11 @@ func TestCLIExpandFrom(t *testing.T) {
 	if _, err := os.Stat(to3); !os.IsNotExist(err) {
 		t.Error("written despite a problem")
 	}
+	// A path that leaves the broken file out is not stopped by it.
+	to4 := filepath.Join(t.TempDir(), "s4")
+	if out, errs, code := r.run("segscan", "expand", "-from", "dockers/app/.etc", "-to", to4, "/sub/b.ini"); code != 0 || !strings.Contains(out, "/sub/b.ini") {
+		t.Errorf("selected part with a broken file elsewhere: exit %d\n%s%s", code, out, errs)
+	}
 	// Refusals: a node tree, .sec, outside the repository, both -node and -from.
 	r.write("nodes/n1/etc/x.conf", "x\n")
 	for _, args := range [][]string{

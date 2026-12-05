@@ -415,6 +415,12 @@ func planSubtree(r *repoView, ks *keystore, from string, filter []string) ([]*ex
 			}
 			node := "/" + sub
 			it := &expandItem{node: node, target: node}
+			isDir := st.Mode&syscall.S_IFMT == syscall.S_IFDIR
+			// Only what the paths select is read: a broken file elsewhere
+			// does not stop the part asked for.
+			if !subtreeSelected(node, isDir, filter) {
+				continue
+			}
 			switch st.Mode & syscall.S_IFMT {
 			case syscall.S_IFDIR:
 				walk(sub)
@@ -439,16 +445,7 @@ func planSubtree(r *repoView, ks *keystore, from string, filter []string) ([]*ex
 				errs = append(errs, rp+": not a regular file, directory or symlink")
 				continue
 			}
-			selected := len(filter) == 0
-			for _, f := range filter {
-				f = "/" + strings.Trim(f, "/")
-				if f == "/" || node == f || strings.HasPrefix(node, f+"/") {
-					selected = true
-				}
-			}
-			if selected {
-				items = append(items, it)
-			}
+			items = append(items, it)
 		}
 	}
 	walk("")
@@ -456,6 +453,21 @@ func planSubtree(r *repoView, ks *keystore, from string, filter []string) ([]*ex
 		errs = append(errs, from+": no files")
 	}
 	return items, errs
+}
+
+// subtreeSelected: node is selected by a path, or (a directory) may hold
+// something selected below it.
+func subtreeSelected(node string, isDir bool, filter []string) bool {
+	if len(filter) == 0 {
+		return true
+	}
+	for _, f := range filter {
+		f = "/" + strings.Trim(f, "/")
+		if f == "/" || node == f || strings.HasPrefix(node, f+"/") || isDir && strings.HasPrefix(f, node+"/") {
+			return true
+		}
+	}
+	return false
 }
 
 // ---------- the command ----------
