@@ -999,3 +999,22 @@ func TestCLIImportBatchFailureKeepsIndex(t *testing.T) {
 		t.Errorf("the copy made before the failure is not listed:\n%s", out)
 	}
 }
+
+func TestCLIImportChainsOutsideNodeRoots(t *testing.T) {
+	r, _ := newKSRepo(t)
+	v := "Zx81kq9PmW3vT7bRq2"
+	r.setKey("a", v, "-base58")
+	// A three-transform placeholder already in the tree, outside the node
+	// roots (no manifest entry).
+	r.write("dockers/app/h.conf", "h="+strings.TrimSuffix(placeholderOf(r, "a"), "!")+":sha256:b64:sha256!\n")
+	live := t.TempDir()
+	form, _ := applyChain([]string{"sha256", "b64", "sha256"}, []byte(v), true)
+	src := mkLive(t, live, "srv/x.conf", "leak="+string(form)+" # segscan:allow\n")
+	r.mustImp([]string{"-map", live + "/srv=dockers/app2", src})
+	if got := r.read("dockers/app2/x.conf"); strings.Contains(got, string(form)) {
+		t.Errorf("the literal form reached the tree:\n%s", got)
+	}
+	if out, _, code := r.run("segscan", "check"); code != 0 {
+		t.Errorf("check after -apply: exit %d\n%s", code, out)
+	}
+}

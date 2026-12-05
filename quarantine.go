@@ -549,11 +549,11 @@ func reviewQuarantine(r *repoView, filter []string, o importOpts, apply bool) {
 	man := map[string]*mEntry{}
 	for _, e := range r.man {
 		man[e.Path] = e
-		if e.Type == "f" {
-			if data, link, err := r.read(e.Path); err == nil && !link {
-				chainsUsed(data, extra)
-			}
-		}
+	}
+	// The chains in use anywhere in the tree, as check collects them: not
+	// only the manifest's files, -map puts files outside the node roots.
+	if err := walkTree(r.fd, "", func(data []byte) { chainsUsed(data, extra) }); err != nil {
+		die(err)
 	}
 	// Chains used in the quarantined copies count too (a placeholder written
 	// by hand with three or four transforms).
@@ -803,6 +803,40 @@ func reviewQuarantine(r *repoView, filter []string, o importOpts, apply bool) {
 		die(err)
 	}
 	fmt.Fprintf(os.Stderr, "segscan: %d file(s) in the tree; review them, then git add (and %s/manifest)\n", len(results), secDir)
+}
+
+// walkTree reads every regular file of the working tree below dir (".git"
+// left out), never through a symlink, and hands its content to fn.
+func walkTree(dfd int, dir string, fn func([]byte)) error {
+	fd, err := walkDirs(dfd, dir, false)
+	if err != nil {
+		return err
+	}
+	defer syscall.Close(fd)
+	names, err := listDir(fd)
+	if err != nil {
+		return err
+	}
+	for _, n := range names {
+		if dir == "" && n == ".git" {
+			continue
+		}
+		st, err := lstatAt(fd, n)
+		if err != nil {
+			continue
+		}
+		switch st.Mode & syscall.S_IFMT {
+		case syscall.S_IFDIR:
+			if err := walkTree(dfd, path.Join(dir, n), fn); err != nil {
+				return err
+			}
+		case syscall.S_IFREG:
+			if data, _, err := readAt(fd, n); err == nil {
+				fn(data)
+			}
+		}
+	}
+	return nil
 }
 
 // writeTreeEntry writes one file or symlink into the tree through
