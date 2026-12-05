@@ -428,7 +428,7 @@ files, PEM keys. It must go under a node root, since only the manifest
 says where it is deployed. A PKCS#12 bundle deployed by hand can live in
 `files/` too: check 6 keeps searching for it.
 
-## 10. `segscan expand -to`: from the repository to a node
+## 10. `segscan expand -to`: from the repository to a node or a container
 
     segscan expand -node n1 -to /srv/stage/n1 [/etc/nginx ...]
     segscan expand -n -node n1 -to /srv/stage/n1
@@ -450,6 +450,21 @@ them, is stage 4). Paths after the flags select a part of the node.
   printed, never the values. `-n` only lists them.
 - It reads the repository without following symlinks and refuses a type `f`
   file with several hard links.
+
+### 10.1 `-from`: a directory outside the node trees
+
+    segscan expand -from dockers/app/.etc -to /srv/stage/app-etc [/sub ...]
+
+For files that are not in a node tree and have no manifest entries, such as
+a container's `.etc` brought in with `import -map`: every regular file and
+symlink below the repository directory is written under the staging
+directory at its path relative to it, placeholders resolved, binary files
+as they are. The same rules as for `-node`: files `0600`, directories
+`0700`, problems collected first and nothing written if there is any, no
+symlink followed in the staging directory, unchanged files untouched.
+`-from` refuses `.sec`, `.git` and a directory in a node tree (use `-node`
+there, it has a manifest). The owners and modes are your deploy tool's
+(docker's) business.
 
 ## 11. `segscan check`
 

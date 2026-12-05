@@ -237,6 +237,8 @@ On the deploy machine (with the keystore):
     segscan import -apply              # values -> placeholders, into the tree
     segscan expand -node n1 -to /srv/stage/n1
                                        # tree -> staging directory, placeholders -> values
+    segscan expand -from dockers/app/.etc -to /srv/stage/app
+                                       # the same for a directory with no manifest
 
 `check` blocks on malformed placeholders, unknown keys or uuids, keys used
 outside their scope, files without a manifest entry, forbidden paths
