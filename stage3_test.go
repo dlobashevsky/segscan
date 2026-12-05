@@ -951,3 +951,35 @@ func TestCLIImportHandPlaceholderScope(t *testing.T) {
 		t.Errorf("hand-written placeholder outside its scope: exit %d\n%s", code, out)
 	}
 }
+
+func TestCLIImportAgreesWithCheck(t *testing.T) {
+	r, _ := newKSRepo(t)
+	v := "Zx81kq9PmW3vT7bRq2"
+	r.setKey("a", v, "-base58")
+	live := t.TempDir()
+	// A binary that matches a default statistical exclusion (*.lock) still
+	// needs .sec/allow to go in.
+	bin := mkLive(t, live, "data/data.lock", "\x00\x01\x02\x03")
+	r.must("segscan", "import", "-map", live+"/data=dockers/d", bin)
+	if out, _, code := r.run("segscan", "import", "-apply"); code != 1 || !strings.Contains(out, "not fully scanned") {
+		t.Errorf("binary *.lock without .sec/allow: exit %d\n%s", code, out)
+	}
+	r.must("segscan", "import", "-drop")
+	// A three-transform chain written by hand is searched in its literal form.
+	src := mkLive(t, live, "etc/c.conf", "x=1\n")
+	r.must("segscan", "import", "-node", "n1", src)
+	form, _ := applyChain([]string{"sha256", "b64", "sha256"}, []byte(v), true)
+	q := filepath.Join(r.dir, ".git", quarDir, "files/nodes/n1"+src)
+	os.WriteFile(q, []byte("h="+strings.TrimSuffix(placeholderOf(r, "a"), "!")+":sha256:b64:sha256!\nleak="+string(form)+" # segscan:allow\n"), 0o600)
+	out, _, code := r.run("segscan", "import", "-apply")
+	if code != 0 {
+		t.Fatalf("exit %d\n%s", code, out)
+	}
+	if got := r.read("nodes/n1" + src); strings.Contains(got, string(form)) {
+		t.Errorf("the literal sha256:b64:sha256 form reached the tree:\n%s", got)
+	}
+	r.must("segscan", "manifest", "fix")
+	if out, _, code := r.run("segscan", "check"); code != 0 {
+		t.Errorf("check after -apply: exit %d\n%s", code, out)
+	}
+}

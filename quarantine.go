@@ -549,6 +549,15 @@ func reviewQuarantine(r *repoView, filter []string, o importOpts, apply bool) {
 			}
 		}
 	}
+	// Chains used in the quarantined copies count too (a placeholder written
+	// by hand with three or four transforms).
+	for _, e := range q.entries {
+		if e.Type == "f" {
+			if data, err := q.read(e); err == nil {
+				chainsUsed(data, extra)
+			}
+		}
+	}
 	chains := searchChains(extra)
 	kfs := buildKeyForms(r.names, ks, chains)
 	// Secret files waiting in the quarantine are searched as if they were
@@ -564,9 +573,14 @@ func reviewQuarantine(r *repoView, filter []string, o importOpts, apply bool) {
 		}
 	}
 	matcher := buildMatcher(&pending, extra)
+	// The statistical scan keeps its default exclusions; a binary that
+	// cannot be read fully is allowed only by .sec/allow itself, as check
+	// does.
 	allow := loadAllow("", true)
+	explicit := &allowList{fp: map[string]bool{}}
 	if data, link, err := r.read(secDir + "/allow"); err == nil && !link {
 		allow.add(data)
+		explicit.add(data)
 	}
 	var model *Model
 	if raw, link, err := r.read(secDir + "/segscan.model"); err == nil && !link {
@@ -627,7 +641,7 @@ func reviewQuarantine(r *repoView, filter []string, o importOpts, apply bool) {
 				for _, f := range found {
 					add(0, 0, ckKnown, "%s; a binary file with a value belongs in the keystore (import -secret)", f.Msg)
 				}
-				if why != "" && !allowedBinary(allow, e.RP) {
+				if why != "" && !allowedBinary(explicit, e.RP) {
 					add(0, 0, ckKnown, "binary file not fully scanned (%s); allow it with segscan allow path %s, or import it with -secret", why, e.RP)
 				}
 				break
