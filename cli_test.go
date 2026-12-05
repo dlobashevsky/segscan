@@ -863,6 +863,27 @@ func TestCLIPrePushScan(t *testing.T) {
 	if out, errs, code := r.run("git", "push", "-q", "origin", "main"); code == 0 || !strings.Contains(out+errs, "merge.conf") {
 		t.Errorf("a token added in a merge commit was pushed: exit %d\n%s%s", code, out, errs)
 	}
+	// A symlink replaced by a file (a type change), and a textconv filter
+	// that would hide the token: both are scanned, at commit and at push.
+	r.must("git", "push", "-q", "--no-verify", "origin", "main")
+	os.Symlink("main.conf", filepath.Join(r.dir, "t.conf"))
+	r.must("git", "add", "t.conf")
+	r.must("git", "commit", "-q", "-m", "link")
+	r.must("git", "push", "-q", "origin", "main")
+	os.Remove(filepath.Join(r.dir, "t.conf"))
+	r.write("t.conf", "token = Mx4Rb7Pq8Wn3Ld6Kj2Hg5Fz9\n")
+	r.write(".gitattributes", "*.hide diff=hide\n")
+	r.must("git", "config", "diff.hide.textconv", "sed d")
+	r.write("v.hide", "token = Wn3Ld6Kj2Hg5Fz9Mx4Rb7Pq8\n")
+	r.must("git", "add", "-A")
+	if out, _, _ := r.run("segscan", "hook", "-warn"); !strings.Contains(out, "t.conf") || !strings.Contains(out, "v.hide") {
+		t.Errorf("pre-commit scan missed a type change or a textconv path:\n%s", out)
+	}
+	r.must("git", "-c", "core.hooksPath=/dev/null", "commit", "-q", "-m", "type change")
+	out, errs, code = r.run("git", "push", "-q", "origin", "main")
+	if code == 0 || !strings.Contains(out+errs, "t.conf") || !strings.Contains(out+errs, "v.hide") {
+		t.Errorf("pre-push missed a type change or a textconv path: exit %d\n%s%s", code, out, errs)
+	}
 	// init -hooks brings an old hook up to date, and only the hooks.
 	r.write(".sec/hooks/pre-push", "#!/bin/sh\nexit 0\n")
 	_, errs, _ = r.run("segscan", "init", "-hooks")

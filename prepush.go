@@ -125,7 +125,9 @@ func pushScan(c *common, top, lref, tip string, revs []string) bool {
 		return false
 	}
 	args := append([]string{"-C", top, "-c", "core.quotepath=off", "log", "-p", "-U0", "--no-color",
-		"--no-ext-diff", "--diff-filter=ACMR", "--format=commit %H",
+		// T: a symlink replaced by a file brings the file's lines in.
+		// --no-textconv: the committed bytes, not a filter's view of them.
+		"--no-ext-diff", "--no-textconv", "--diff-filter=ACMRT", "--format=commit %H",
 		// A merge shows its diff against the first parent, so a line written
 		// while resolving it is scanned too (git log shows none by default).
 		"--diff-merges=first-parent"}, revs...)
