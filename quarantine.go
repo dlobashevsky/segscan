@@ -446,6 +446,11 @@ func cmdImport(args []string) {
 			continue
 		}
 		if err := q.put(t.e, t.data); err != nil {
+			// The copies made so far stay, and stay listed: put records an
+			// entry only once its copy is written.
+			if serr := q.save(); serr != nil {
+				fmt.Fprintln(os.Stderr, "segscan:", serr)
+			}
 			die(err)
 		}
 	}

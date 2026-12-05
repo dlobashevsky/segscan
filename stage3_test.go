@@ -983,3 +983,19 @@ func TestCLIImportAgreesWithCheck(t *testing.T) {
 		t.Errorf("check after -apply: exit %d\n%s", code, out)
 	}
 }
+
+func TestCLIImportBatchFailureKeepsIndex(t *testing.T) {
+	r, _ := newKSRepo(t)
+	live := t.TempDir()
+	mkLive(t, live, "etc/dir/x.conf", "x=1\n")
+	r.must("segscan", "import", "-node", "n1", live+"/etc/dir")
+	good := mkLive(t, live, "etc/good.conf", "g=1\n")
+	os.RemoveAll(filepath.Join(live, "etc/dir"))
+	mkLive(t, live, "etc/dir", "now a file\n")
+	if _, _, code := r.run("segscan", "import", "-node", "n1", good, live+"/etc/dir"); code == 0 {
+		t.Fatal("the batch with a conflict succeeded")
+	}
+	if out := r.must("segscan", "import"); !strings.Contains(out, "nodes/n1"+good) {
+		t.Errorf("the copy made before the failure is not listed:\n%s", out)
+	}
+}
