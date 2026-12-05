@@ -151,6 +151,28 @@ func (r *repo) setKey(name, value string, addArgs ...string) {
 	}
 }
 
+// imp quarantines with importArgs, then runs import -apply with applyArgs;
+// it returns what -apply printed and its exit code (or the first step's).
+// A failed -apply leaves nothing in the quarantine for the next case.
+func (r *repo) imp(importArgs []string, applyArgs ...string) (string, int) {
+	r.t.Helper()
+	if out, errs, code := r.run("segscan", append([]string{"import"}, importArgs...)...); code != 0 {
+		return out + errs, code
+	}
+	out, errs, code := r.run("segscan", append([]string{"import", "-apply"}, applyArgs...)...)
+	if code != 0 {
+		r.run("segscan", "import", "-drop")
+	}
+	return out + errs, code
+}
+
+func (r *repo) mustImp(importArgs []string, applyArgs ...string) {
+	r.t.Helper()
+	if out, code := r.imp(importArgs, applyArgs...); code != 0 {
+		r.t.Fatalf("import %v, -apply %v: exit %d\n%s", importArgs, applyArgs, code, out)
+	}
+}
+
 func placeholderOf(r *repo, name string) string {
 	for _, l := range strings.Split(r.read(".sec/names"), "\n") {
 		if f := strings.Split(l, "\t"); len(f) >= 2 && f[0] == name {
@@ -378,14 +400,31 @@ func TestCLIImportExpand(t *testing.T) {
 	os.MkdirAll(filepath.Join(r.dir, "nodes/n1"), 0o755)
 
 	out := r.must("segscan", "import", "-n", "-node", "n1", src, link)
-	if !strings.Contains(out, "would import") || !strings.Contains(out, "ch x2") {
+	if !strings.Contains(out, "would quarantine "+src+" -> nodes/n1"+src) {
 		t.Errorf("import -n:\n%s", out)
 	}
 	rp := "nodes/n1" + src
-	if _, err := os.Stat(filepath.Join(r.dir, rp)); !os.IsNotExist(err) {
-		t.Fatal("import -n wrote the file")
+	if _, err := os.Stat(filepath.Join(r.dir, ".git", quarDir)); !os.IsNotExist(err) {
+		t.Fatal("import -n made the quarantine")
 	}
+	// Into the quarantine only: nothing in the tree, git sees nothing.
 	r.must("segscan", "import", "-node", "n1", src, link)
+	if _, err := os.Stat(filepath.Join(r.dir, rp)); !os.IsNotExist(err) {
+		t.Fatal("import wrote into the tree")
+	}
+	if st, err := os.Stat(filepath.Join(r.dir, ".git", quarDir)); err != nil || st.Mode().Perm() != 0o700 {
+		t.Fatalf("quarantine: %v %v", st, err)
+	}
+	if out := r.must("git", "status", "--porcelain", "--untracked-files=all"); strings.Contains(out, "users.xml") {
+		t.Errorf("git sees the quarantine:\n%s", out)
+	}
+	if out := r.must("segscan", "import", "-status"); !strings.Contains(out, "ready\t"+rp+"\t"+src+"\tch x2") {
+		t.Errorf("import -status:\n%s", out)
+	}
+	r.must("segscan", "import", "-apply")
+	if out := r.must("segscan", "import", "-status"); out != "" {
+		t.Errorf("the quarantine is not empty after -apply:\n%s", out)
+	}
 	got := r.read(rp)
 	ph := placeholderOf(r, "ch")
 	if want := "<password>" + ph + "</password>\n<sha>" + strings.TrimSuffix(ph, "!") + ":sha256!</sha>\nport 9000\n"; got != want {
@@ -444,41 +483,47 @@ func TestCLIImportRefusals(t *testing.T) {
 	os.MkdirAll(filepath.Join(r.dir, "nodes/n1"), 0o755)
 	r.setKey("scoped", "Pq8Wn3Ld6Kj2Hg5Fz9", "-base58", "-scope", "nodes/*/etc/app/**")
 	src := mkLive(t, live, "etc/other/x.conf", "k="+"Pq8Wn3Ld6Kj2Hg5Fz9\n")
-	if _, errs, code := r.run("segscan", "import", "-node", "n1", src); code != 1 || !strings.Contains(errs, "outside its scope") {
-		t.Errorf("out of scope: exit %d %s", code, errs)
+	if out, code := r.imp([]string{"-node", "n1", src}); code != 1 || !strings.Contains(out, "outside its scope") {
+		t.Errorf("out of scope: exit %d %s", code, out)
 	}
 	// A short value: listed, and replaced only with -accept.
 	r.setKey("short", "on", "-base58")
 	src = mkLive(t, live, "etc/s.conf", "ssl on;\nonline=yes\n")
-	if _, errs, code := r.run("segscan", "import", "-node", "n1", src); code != 1 || !strings.Contains(errs, "-accept short") || !strings.Contains(errs, src+":1:5") {
-		t.Errorf("weak value: exit %d %s", code, errs)
+	if out, code := r.imp([]string{"-node", "n1", src}); code != 1 || !strings.Contains(out, "-accept short") || !strings.Contains(out, "nodes/n1"+src+":1:5") {
+		t.Errorf("weak value: exit %d %s", code, out)
 	}
-	r.must("segscan", "import", "-node", "n1", "-accept", "short", src)
+	r.mustImp([]string{"-node", "n1", src}, "-accept", "short")
 	if got := r.read("nodes/n1" + src); !strings.HasPrefix(got, "ssl "+placeholderOf(r, "short")+";\n") || !strings.Contains(got, "\nonline=yes") {
 		t.Errorf("accepted:\n%s", got)
 	}
 	// A value that fits several transforms: refused, then -form, then kept.
 	r.setKey("alnum", "abcDEF123ghiJKL456")
 	src = mkLive(t, live, "etc/a.conf", "x=abcDEF123ghiJKL456\n")
-	if _, errs, code := r.run("segscan", "import", "-node", "n1", src); code != 1 || !strings.Contains(errs, "could be any of bare, urlenc, xml") {
-		t.Errorf("ambiguous: exit %d %s", code, errs)
+	if out, code := r.imp([]string{"-node", "n1", src}); code != 1 || !strings.Contains(out, "1\t3\treplace\talnum could be any of bare, urlenc, xml") {
+		t.Errorf("ambiguous: exit %d %s", code, out)
 	}
-	r.must("segscan", "import", "-node", "n1", "-form", src+":1=urlenc", src)
+	r.mustImp([]string{"-node", "n1", src}, "-form", src+":1=urlenc") // by the live path
 	if got := r.read("nodes/n1" + src); got != "x="+strings.TrimSuffix(placeholderOf(r, "alnum"), "!")+":urlenc!\n" {
 		t.Errorf("-form:\n%s", got)
 	}
-	r.must("segscan", "import", "-node", "n1", src) // the existing placeholder decides now
+	r.mustImp([]string{"-node", "n1", src}) // the existing placeholder decides now
+	// -form by the repository path works too.
+	src2 := mkLive(t, live, "etc/a2.conf", "x=abcDEF123ghiJKL456\n")
+	r.mustImp([]string{"-node", "n1", src2}, "-form", "/nodes/n1"+src2+":1=xml")
+	if got := r.read("nodes/n1" + src2); !strings.Contains(got, ":xml!") {
+		t.Errorf("-form by repository path:\n%s", got)
+	}
 	// Two keys whose forms overlap.
 	r.setKey("k1", "Rt5Yu8Ko2Pa4Sd7Fg1", "-base58")
 	r.setKey("k2", "Rt5Yu8Ko2Pa4Sd7Fg1Hj3Kk6", "-base58")
 	src = mkLive(t, live, "etc/o.conf", "v=Rt5Yu8Ko2Pa4Sd7Fg1Hj3Kk6\n")
-	if _, errs, code := r.run("segscan", "import", "-node", "n1", src); code != 1 || !strings.Contains(errs, "forms of k2 and k1 overlap") {
-		t.Errorf("overlap: exit %d %s", code, errs)
+	if out, code := r.imp([]string{"-node", "n1", src}); code != 1 || !strings.Contains(out, "forms of k2 and k1 overlap") {
+		t.Errorf("overlap: exit %d %s", code, out)
 	}
 	// A secret file goes to the keystore, the manifest gets type s, and
 	// expand -to writes it.
 	src = mkLive(t, live, "etc/nginx/.htpasswd", "u:$apr1$x$Yh7Tg5Rf4Ed3Ws2Qa1Zx\n")
-	r.must("segscan", "import", "-node", "n1", "-secret", "htpasswd", src)
+	r.mustImp([]string{"-node", "n1", "-secret", "htpasswd", src})
 	if _, err := os.Stat(filepath.Join(r.dir, "nodes/n1"+src)); !os.IsNotExist(err) {
 		t.Error("secret file copied into the tree")
 	}
@@ -499,8 +544,8 @@ func TestCLIImportRefusals(t *testing.T) {
 	}
 	// A binary file with a value in it belongs in the keystore.
 	src = mkLive(t, live, "etc/b.bin", "\x00\x01Rt5Yu8Ko2Pa4Sd7Fg1")
-	if _, errs, code := r.run("segscan", "import", "-node", "n1", src); code != 1 || !strings.Contains(errs, "-secret") {
-		t.Errorf("binary with a value: exit %d %s", code, errs)
+	if out, code := r.imp([]string{"-node", "n1", src}); code != 1 || !strings.Contains(out, "-secret") {
+		t.Errorf("binary with a value: exit %d %s", code, out)
 	}
 }
 
@@ -511,7 +556,7 @@ func TestCLIImportPreflightAndLinks(t *testing.T) {
 	live := t.TempDir()
 	// The node directory does not exist yet: import makes it.
 	good := mkLive(t, live, "etc/app/good.conf", "k="+v+"\n")
-	r.must("segscan", "import", "-node", "n9", good)
+	r.mustImp([]string{"-node", "n9", good})
 	if !strings.Contains(r.read("nodes/n9"+good), placeholderOf(r, "a")) {
 		t.Fatal("import into a new node")
 	}
@@ -521,7 +566,7 @@ func TestCLIImportPreflightAndLinks(t *testing.T) {
 	first := mkLive(t, live, "etc/aaa/y.conf", "y=1\n")
 	os.MkdirAll(filepath.Join(r.dir, "nodes/n9"+filepath.Dir(filepath.Dir(other))), 0o755)
 	os.Symlink(t.TempDir(), filepath.Join(r.dir, "nodes/n9"+filepath.Dir(other)))
-	if _, _, code := r.run("segscan", "import", "-node", "n9", first, other); code != 1 {
+	if _, code := r.imp([]string{"-node", "n9", first, other}); code != 1 {
 		t.Errorf("symlinked directory in the tree: exit %d", code)
 	}
 	if _, err := os.Stat(filepath.Join(r.dir, "nodes/n9"+first)); !os.IsNotExist(err) {
@@ -538,7 +583,7 @@ func TestCLIImportPreflightAndLinks(t *testing.T) {
 		t.Errorf("missing secret file: exit %d %s", code, errs)
 	}
 	src := mkLive(t, live, "w", "W=Qa1Ws2Ed3Rf4Tg5Yh6\n")
-	r.must("segscan", "import", "-node", "n9", "-secret", "w", src)
+	r.mustImp([]string{"-node", "n9", "-secret", "w", src})
 	// import -secret added its own entry; drop it again
 	var keep []string
 	for _, l := range strings.Split(r.read(".sec/manifest"), "\n") {
@@ -610,7 +655,7 @@ func TestCLIReviewFindings(t *testing.T) {
 	a := mkLive(t, live, "etc/aaa.conf", "x=1\n")
 	z2 := mkLive(t, live, "etc/zzz.conf", "y=1\n")
 	os.MkdirAll(filepath.Join(r.dir, "nodes/n1"+z2), 0o755)
-	if _, _, code := r.run("segscan", "import", "-node", "n1", a, z2); code != 1 {
+	if _, code := r.imp([]string{"-node", "n1", a, z2}); code != 1 {
 		t.Errorf("import with a directory in the way: exit %d", code)
 	}
 	if _, err := os.Stat(filepath.Join(r.dir, "nodes/n1"+a)); !os.IsNotExist(err) {
@@ -715,5 +760,261 @@ func TestCheckWorktreeKeystoreError(t *testing.T) {
 	_, _, err := checkWorktree(r.dir)
 	if err == nil || !strings.Contains(err.Error(), "not a directory") {
 		t.Errorf("checkWorktree with a broken keystore: %v", err)
+	}
+}
+
+func TestCLIImportQuarantine(t *testing.T) {
+	r, _ := newKSRepo(t)
+	live := t.TempDir()
+	// A docker configuration: -map, a directory walked, -list from stdin.
+	mkLive(t, live, "srv/app/etc/app.ini", "debug = 1\nworkers = 4\n")
+	tokFile := mkLive(t, live, "srv/app/etc/secrets.ini", "token = Qm7Rt2Wx9Lp4Kz8Nv3Hy6\nmode = fast\n")
+	os.Symlink("app.ini", filepath.Join(live, "srv/app/etc/current.ini"))
+	nodeFile := mkLive(t, live, "etc/x.conf", "listen 80\n")
+	r.mustImp([]string{"-map", live + "/srv/app/etc=dockers/app/.etc", live + "/srv/app/etc"}, "dockers/app/.etc/app.ini", "dockers/app/.etc/current.ini")
+	if r.read("dockers/app/.etc/app.ini") != "debug = 1\nworkers = 4\n" {
+		t.Error("app.ini")
+	}
+	if l, _ := os.Readlink(filepath.Join(r.dir, "dockers/app/.etc/current.ini")); l != "app.ini" {
+		t.Errorf("symlink %q", l)
+	}
+	if strings.Contains(r.read(".sec/manifest"), "dockers/") {
+		t.Error("a file outside the node roots got a manifest entry")
+	}
+	// The unknown token blocks -apply, with the fp and the commands.
+	out, _, code := r.run("segscan", "import", "-status")
+	if code != 1 || !strings.Contains(out, "blocked\tdockers/app/.etc/secrets.ini") || !strings.Contains(out, "\tstatistical\tfp ") {
+		t.Fatalf("status: exit %d\n%s", code, out)
+	}
+	if _, _, code := r.run("segscan", "import", "-apply"); code != 1 {
+		t.Errorf("-apply with a blocked file: exit %d", code)
+	}
+	if _, err := os.Stat(filepath.Join(r.dir, "dockers/app/.etc/secrets.ini")); !os.IsNotExist(err) {
+		t.Fatal("a blocked file reached the tree")
+	}
+	// A key for it, its value piped from the quarantined file.
+	r.must("segscan", "key", "add", "app_token")
+	q := filepath.Join(r.dir, ".git", quarDir, "files/dockers/app/.etc/secrets.ini")
+	if _, errs, code := r.runIn("Qm7Rt2Wx9Lp4Kz8Nv3Hy6\n", "segscan", "key", "set", "app_token"); code != 0 {
+		t.Fatal(errs)
+	}
+	out, _, code = r.run("segscan", "import", "-status", "-form", "dockers/app/.etc/secrets.ini:1=bare")
+	if code != 0 || !strings.Contains(out, "ready\tdockers/app/.etc/secrets.ini\t"+tokFile+"\tapp_token x1") {
+		t.Fatalf("status after key set: exit %d\n%s", code, out)
+	}
+	// Noise is allowlisted with the command -status prints; an edit in
+	// the quarantine (segscan:allow) counts too.
+	os.WriteFile(q, []byte("token = Qm7Rt2Wx9Lp4Kz8Nv3Hy6\nmode = fast\nbuild = Xk9Pm2Qw7Lz4Rt8Vb3Nc6 # segscan:allow\n"), 0o600)
+	r.must("segscan", "import", "-apply", "-form", tokFile+":1=bare")
+	if got := r.read("dockers/app/.etc/secrets.ini"); !strings.HasPrefix(got, "token = "+placeholderOf(r, "app_token")+"\n") {
+		t.Errorf("secrets.ini:\n%s", got)
+	}
+	// -drop forgets; paths select.
+	r.must("segscan", "import", "-node", "n1", nodeFile)
+	other := mkLive(t, live, "etc/y.conf", "secret = Hy7Gt5Rf4Ed3Ws2Qa1Zx9\n")
+	r.must("segscan", "import", "-node", "n1", other)
+	out, _, _ = r.run("segscan", "import", "-status")
+	fp := ""
+	for _, l := range strings.Split(out, "\n") {
+		if i := strings.Index(l, "\tstatistical\tfp "); i >= 0 {
+			fp = strings.Fields(l[i+len("\tstatistical\tfp "):])[0]
+		}
+	}
+	if fp == "" {
+		t.Fatalf("no fp:\n%s", out)
+	}
+	r.must("segscan", "allow", "fp", "-path", "/nodes/n1"+other, fp)
+	r.must("segscan", "import", "-apply", "nodes/n1"+other)
+	if out := r.must("segscan", "import", "-status"); !strings.Contains(out, "ready\tnodes/n1"+nodeFile) || strings.Contains(out, "y.conf") {
+		t.Errorf("after a partial -apply:\n%s", out)
+	}
+	r.must("segscan", "import", "-drop", "nodes/n1")
+	if out := r.must("segscan", "import"); out != "" {
+		t.Errorf("not empty after -drop:\n%s", out)
+	}
+	// Refusals.
+	if _, errs, code := r.run("segscan", "import", nodeFile); code != 2 || !strings.Contains(errs, "-node or -map") {
+		t.Errorf("no map: exit %d %s", code, errs)
+	}
+	if _, errs, code := r.run("segscan", "import", "-map", "/etc=.sec/x", nodeFile); code != 2 || !strings.Contains(errs, "not into .git") {
+		t.Errorf("map into .sec: exit %d %s", code, errs)
+	}
+	if _, errs, code := r.run("segscan", "import", "-map", live+"=dockers/s", "-secret", "s", nodeFile); code != 1 || !strings.Contains(errs, "under a node root") {
+		t.Errorf("secret outside the node roots: exit %d %s", code, errs)
+	}
+	if _, errs, code := r.run("segscan", "import", "-node", "n1", "-list", "-"); code != 2 || !strings.Contains(errs, "no live paths") {
+		t.Errorf("empty list: exit %d %s", code, errs)
+	}
+	listed := mkLive(t, live, "etc/z.conf", "z=1\n")
+	if _, errs, code := r.runIn("# files\n"+listed+"\n", "segscan", "import", "-node", "n1", "-list", "-"); code != 0 {
+		t.Errorf("-list -: exit %d %s", code, errs)
+	}
+	if out := r.must("segscan", "import"); !strings.Contains(out, "nodes/n1"+listed) {
+		t.Errorf("-list:\n%s", out)
+	}
+}
+
+// Findings of the review of the quarantine.
+func TestCLIImportQuarantineReview(t *testing.T) {
+	r, _ := newKSRepo(t)
+	v := "Zx81kq9PmW3vT7bRq2"
+	r.setKey("a", v, "-base58")
+	live := t.TempDir()
+	// A placeholder written into the copy by hand is accepted; a broken one
+	// is reported.
+	src := mkLive(t, live, "etc/h.conf", "x=abcDEF123ghiJKL456\ny="+v+"\n")
+	r.setKey("alnum", "abcDEF123ghiJKL456")
+	r.must("segscan", "import", "-node", "n1", src)
+	q := filepath.Join(r.dir, ".git", quarDir, "files/nodes/n1"+src)
+	os.WriteFile(q, []byte("x="+strings.TrimSuffix(placeholderOf(r, "alnum"), "!")+":urlenc!\ny="+v+"\n"), 0o600)
+	r.must("segscan", "import", "-apply")
+	if got := r.read("nodes/n1" + src); got != "x="+strings.TrimSuffix(placeholderOf(r, "alnum"), "!")+":urlenc!\ny="+placeholderOf(r, "a")+"\n" {
+		t.Errorf("hand-written placeholder:\n%s", got)
+	}
+	src2 := mkLive(t, live, "etc/h2.conf", "y=1\n")
+	r.must("segscan", "import", "-node", "n1", src2)
+	q2 := filepath.Join(r.dir, ".git", quarDir, "files/nodes/n1"+src2)
+	os.WriteFile(q2, []byte("y=!SECKEY_nosuch_"+newUUID()+"!\n"), 0o600)
+	if out, _, code := r.run("segscan", "import", "-status"); code != 1 || !strings.Contains(out, "\tplaceholder\t") {
+		t.Errorf("broken hand-written placeholder: exit %d\n%s", code, out)
+	}
+	r.must("segscan", "import", "-drop")
+	// A copy that disappeared blocks -apply, and the tree file is kept.
+	r.write("nodes/n1"+src2, "kept\n")
+	r.must("segscan", "import", "-node", "n1", src2)
+	os.Remove(q2)
+	if _, _, code := r.run("segscan", "import", "-apply"); code != 1 {
+		t.Errorf("-apply with a missing copy: exit %d", code)
+	}
+	if got := r.read("nodes/n1" + src2); got != "kept\n" {
+		t.Errorf("the tree file was overwritten: %q", got)
+	}
+}
+
+func TestCLIImportPendingSecret(t *testing.T) {
+	r, _ := newKSRepo(t)
+	live := t.TempDir()
+	sec := mkLive(t, live, "etc/app/app.env", "password=Qm7Rt2Wx9Lp4Kz8Nv3Hy6\n")
+	cp := mkLive(t, live, "etc/app/copy.conf", "password=Qm7Rt2Wx9Lp4Kz8Nv3Hy6 # segscan:allow\n")
+	r.must("segscan", "import", "-node", "n1", "-secret", "appenv", sec)
+	r.must("segscan", "import", "-node", "n1", cp)
+	// Applying the copy alone, or both together: the quarantined secret
+	// file is searched before it is in the keystore.
+	for _, args := range [][]string{{"-apply", "nodes/n1" + cp}, {"-apply"}} {
+		out, _, code := r.run("segscan", append([]string{"import"}, args...)...)
+		if code != 1 || !strings.Contains(out, "a value of secret file appenv (quarantined)") {
+			t.Errorf("import %v: exit %d\n%s", args, code, out)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(r.dir, "nodes/n1"+cp)); !os.IsNotExist(err) {
+		t.Error("the copy reached the tree")
+	}
+}
+
+func TestCLIImportQuarantineDirs(t *testing.T) {
+	r, _ := newKSRepo(t)
+	live := t.TempDir()
+	mkLive(t, live, "etc/dir/x.conf", "x=1\n")
+	r.must("segscan", "import", "-node", "n1", live+"/etc/dir")
+	r.must("segscan", "import", "-drop")
+	if _, err := os.Stat(filepath.Join(r.dir, ".git", quarDir, "files/nodes")); !os.IsNotExist(err) {
+		t.Error("empty directories left in the quarantine")
+	}
+	// The live directory became a file: it imports to the same place.
+	os.RemoveAll(filepath.Join(live, "etc/dir"))
+	mkLive(t, live, "etc/dir", "now a file\n")
+	r.must("segscan", "import", "-node", "n1", live+"/etc/dir")
+	// An empty directory left in the way (by an older segscan) is removed.
+	mkLive(t, live, "etc/old", "old\n")
+	os.MkdirAll(filepath.Join(r.dir, ".git", quarDir, "files/nodes/n1"+live+"/etc/old"), 0o700)
+	r.must("segscan", "import", "-node", "n1", live+"/etc/old")
+	// A directory with a quarantined file below it is still in the way.
+	mkLive(t, live, "etc/sub/y.conf", "y=1\n")
+	r.must("segscan", "import", "-node", "n1", live+"/etc/sub")
+	os.RemoveAll(filepath.Join(live, "etc/sub"))
+	mkLive(t, live, "etc/sub", "file\n")
+	if _, errs, code := r.run("segscan", "import", "-node", "n1", live+"/etc/sub"); code == 0 || !strings.Contains(errs, "import -drop") {
+		t.Errorf("a non-empty quarantined directory in the way: exit %d %s", code, errs)
+	}
+}
+
+func TestCLIImportHandPlaceholderScope(t *testing.T) {
+	r, _ := newKSRepo(t)
+	r.setKey("n2only", "Zx81kq9PmW3vT7bRq2", "-base58", "-scope", "nodes/n2/**")
+	live := t.TempDir()
+	src := mkLive(t, live, "etc/s.conf", "x=1\n")
+	r.must("segscan", "import", "-node", "n1", src)
+	q := filepath.Join(r.dir, ".git", quarDir, "files/nodes/n1"+src)
+	os.WriteFile(q, []byte("x="+placeholderOf(r, "n2only")+"\n"), 0o600)
+	out, _, code := r.run("segscan", "import", "-apply")
+	if code != 1 || !strings.Contains(out, "1\t3\tnames\tkey n2only used outside its scope") {
+		t.Errorf("hand-written placeholder outside its scope: exit %d\n%s", code, out)
+	}
+}
+
+func TestCLIImportAgreesWithCheck(t *testing.T) {
+	r, _ := newKSRepo(t)
+	v := "Zx81kq9PmW3vT7bRq2"
+	r.setKey("a", v, "-base58")
+	live := t.TempDir()
+	// A binary that matches a default statistical exclusion (*.lock) still
+	// needs .sec/allow to go in.
+	bin := mkLive(t, live, "data/data.lock", "\x00\x01\x02\x03")
+	r.must("segscan", "import", "-map", live+"/data=dockers/d", bin)
+	if out, _, code := r.run("segscan", "import", "-apply"); code != 1 || !strings.Contains(out, "not fully scanned") {
+		t.Errorf("binary *.lock without .sec/allow: exit %d\n%s", code, out)
+	}
+	r.must("segscan", "import", "-drop")
+	// A three-transform chain written by hand is searched in its literal form.
+	src := mkLive(t, live, "etc/c.conf", "x=1\n")
+	r.must("segscan", "import", "-node", "n1", src)
+	form, _ := applyChain([]string{"sha256", "b64", "sha256"}, []byte(v), true)
+	q := filepath.Join(r.dir, ".git", quarDir, "files/nodes/n1"+src)
+	os.WriteFile(q, []byte("h="+strings.TrimSuffix(placeholderOf(r, "a"), "!")+":sha256:b64:sha256!\nleak="+string(form)+" # segscan:allow\n"), 0o600)
+	out, _, code := r.run("segscan", "import", "-apply")
+	if code != 0 {
+		t.Fatalf("exit %d\n%s", code, out)
+	}
+	if got := r.read("nodes/n1" + src); strings.Contains(got, string(form)) {
+		t.Errorf("the literal sha256:b64:sha256 form reached the tree:\n%s", got)
+	}
+	r.must("segscan", "manifest", "fix")
+	if out, _, code := r.run("segscan", "check"); code != 0 {
+		t.Errorf("check after -apply: exit %d\n%s", code, out)
+	}
+}
+
+func TestCLIImportBatchFailureKeepsIndex(t *testing.T) {
+	r, _ := newKSRepo(t)
+	live := t.TempDir()
+	mkLive(t, live, "etc/dir/x.conf", "x=1\n")
+	r.must("segscan", "import", "-node", "n1", live+"/etc/dir")
+	good := mkLive(t, live, "etc/good.conf", "g=1\n")
+	os.RemoveAll(filepath.Join(live, "etc/dir"))
+	mkLive(t, live, "etc/dir", "now a file\n")
+	if _, _, code := r.run("segscan", "import", "-node", "n1", good, live+"/etc/dir"); code == 0 {
+		t.Fatal("the batch with a conflict succeeded")
+	}
+	if out := r.must("segscan", "import"); !strings.Contains(out, "nodes/n1"+good) {
+		t.Errorf("the copy made before the failure is not listed:\n%s", out)
+	}
+}
+
+func TestCLIImportChainsOutsideNodeRoots(t *testing.T) {
+	r, _ := newKSRepo(t)
+	v := "Zx81kq9PmW3vT7bRq2"
+	r.setKey("a", v, "-base58")
+	// A three-transform placeholder already in the tree, outside the node
+	// roots (no manifest entry).
+	r.write("dockers/app/h.conf", "h="+strings.TrimSuffix(placeholderOf(r, "a"), "!")+":sha256:b64:sha256!\n")
+	live := t.TempDir()
+	form, _ := applyChain([]string{"sha256", "b64", "sha256"}, []byte(v), true)
+	src := mkLive(t, live, "srv/x.conf", "leak="+string(form)+" # segscan:allow\n")
+	r.mustImp([]string{"-map", live + "/srv=dockers/app2", src})
+	if got := r.read("dockers/app2/x.conf"); strings.Contains(got, string(form)) {
+		t.Errorf("the literal form reached the tree:\n%s", got)
+	}
+	if out, _, code := r.run("segscan", "check"); code != 0 {
+		t.Errorf("check after -apply: exit %d\n%s", code, out)
 	}
 }

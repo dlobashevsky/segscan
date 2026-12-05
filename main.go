@@ -53,8 +53,10 @@ Configuration repositories (a .sec/ directory, see DESIGN.md):
                                         keystore known values (default: working tree)
   segscan expand [-n] -node N -to DIR [path...]
                                         the node's files with placeholders resolved   (keystore)
-  segscan import [-n] -node N [-secret NAME] [-accept NAME] [-form FILE:LINE=T] /path...
-                                        live files into the tree, values -> placeholders   (keystore)
+  segscan import [-n] (-node N | -map SRC=DST) [-list FILE] [-secret NAME] /path...
+                                        live files -> quarantine in .git, as they are
+  segscan import [-status | -apply | -drop] [-accept NAME] [-form FILE:LINE=T] [path...]
+                                        review it; values -> placeholders, into the tree   (keystore)
   segscan manifest fix                  add manifest entries for new files, drop deleted ones
 
 Flags for scan/diff/hook/calib:

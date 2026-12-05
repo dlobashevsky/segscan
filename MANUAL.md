@@ -111,8 +111,9 @@ owner, group and mode from `.sec/manifest`. Do not `rsync -a` the staging
 tree onto `/` as it is: every file there is `0600` and every directory
 `0700`, and `rsync -a` would give `/etc` those modes.
 
-A change made on a node by hand comes back with
-`sudo segscan import -node n1 /etc/...` (section 9).
+Files from a node come in through a quarantine:
+`sudo segscan import -node n1 -list etc.list`, review with `segscan import`,
+then `segscan import -apply` (section 9).
 
 ## 4. The `.sec/` directory
 
@@ -297,46 +298,133 @@ Rotation: `key set <name>` (the placeholders in the repository stay the
 same), `expand`, deploy, restart the services. The old value keeps being
 searched by `check`.
 
-## 9. `segscan import`: from a node into the repository
+## 9. `segscan import`: live files into the repository
 
-    sudo segscan import [-n] -node n1 /etc/clickhouse-server/users.xml /etc/nginx/nginx.conf
+### 9.1 Why a quarantine
+
+A key can leak at three levels:
+
+1. it is in the working tree: the ordinary state of an import, local;
+2. it is in a commit: the local repository has to be made again;
+3. it is pushed: a failure, the key has to be rotated.
+
+Which values a set of live files holds is mostly found out only after
+looking at them, so `import` does not put them into the tree at once. It
+copies them, as they are, into a quarantine inside `.git`
+(`.git/segscan-import/`, mode 0700): git cannot add anything from there,
+not even with `git add -f`, so nothing quarantined reaches a commit or a
+push, and `git clean -fdx` leaves it alone. It is still a file on disk in
+the clone: a copy of the whole clone (`tar`, `rsync -a`, a backup, a copy
+to another machine) takes `.git` and the quarantine with it. Finish the
+import (`-apply` or `-drop`) before copying the clone, or exclude it:
+`tar --exclude=.git/segscan-import`, `rsync --exclude=/.git/segscan-import`.
+There you review them with the usual tools, add the keys
+you find and allowlist the noise; `import -apply` moves a file into the
+tree only when every known value in it is replaced by its placeholder and
+nothing the statistical scanner or check 6 finds is left unresolved.
+
+### 9.2 The procedure
+
+    # 1. live files -> quarantine (sudo: they are root's); nothing in the tree yet
+    sudo segscan import -node n1 -list etc.list
+    sudo segscan import -map /srv/app/etc=dockers/app/.etc /srv/app/etc
+
+    # 2. what blocks, file by file
+    segscan import                     # the same as import -status
+
+    # 3. for each finding: a key, or noise
+    segscan key add ch_sts -base58
+    sed -n 's|.*<password>\(.*\)</password>.*|\1|p' \
+        .git/segscan-import/files/nodes/n1/etc/clickhouse-server/users.d/sts.xml | segscan key set ch_sts
+    segscan allow fp -path /nodes/n1/etc/clickhouse-server/config.xml 3fa9c01b77e2
+    segscan import                     # again, until every file is ready
+
+    # 4. into the tree, then commit
+    segscan import -apply
+    git add -A && git commit
+
+Steps 2 to 4 need no sudo. Keys added in step 3 are used by the next
+`-status` and `-apply` without importing again: the replacement happens at
+`-apply`, from the quarantined copy.
+
+**Where a file goes.** `-map SOURCE=DEST` maps a live path prefix to a
+directory of the repository; the rest of the path is kept. `-node n1` is
+short for `-map /=nodes/n1` (the node's root from `roots`):
+
+| Command | `/etc/nginx/nginx.conf` goes to |
+|---|---|
+| `-node n1` | `nodes/n1/etc/nginx/nginx.conf` |
+| `-map /etc=nodes/n1/etc` | the same |
+| `-map /srv/app/etc=dockers/app/.etc` | (`/srv/app/etc/app.ini` -> `dockers/app/.etc/app.ini`) |
+
+Several `-map` can be given; the longest matching source wins. The
+destination cannot be `.git` or `.sec`.
+
+**Which files.** Paths on the command line and in `-list FILE` (one per
+line, `#` comments, `-` for stdin), absolute. A directory is walked: its
+regular files and symlinks, never through a symlink. A symlink is imported
+as a symlink. Live files are only read, never changed; they are opened
+from `/` one component at a time, without following a symlink on the way.
+`-n` prints where each file would go and writes nothing.
+
+**Rights.** The live mode, owner and group are kept in the quarantine and
+go into `.sec/manifest` on `-apply`, for files under a node root
+(`roots`). Files elsewhere (`dockers/`) get no manifest entry: their rights
+are not segscan's to deploy. In the tree a file is 0644 (0755 if it was
+executable) and belongs to the user who ran `sudo`.
+
+**Reviewing.** The quarantined copies are under
+`.git/segscan-import/files/<repository path>`. You may read them, pipe a
+value from them into `key set`, or edit them: write a placeholder by hand,
+or `segscan:allow` on a line that is not a secret. `-apply` takes the copy
+as it is then.
+
+### 9.3 `-status` and what blocks a file
+
+    segscan import [-status] [-accept NAME] [-form FILE:LINE=T] [PATH...]
+
+One line per file, `ready` or `blocked`, its repository path, its live
+path and the keys replaced; below a blocked file one line per problem:
+`line col kind message`. Exit 1 if any file is blocked. The kinds:
+
+| Kind | Meaning | What to do |
+|---|---|---|
+| `statistical` | looks random after the known values are replaced; the line gives the fp, the start of the text and the bits per char | a secret: `key add` and `key set`, then `-status` again. Not one: the `segscan allow fp -path ...` it prints, a `path:` line, or `segscan:allow` on the line |
+| `known_value` | a retired value, a line of a secret file, a value in a binary file or a symlink target | a leak on the node; a binary that holds a key goes in with `-secret` |
+| `replace` | a value outside the key's scope; two keys whose forms overlap; a text that fits several transforms; a short or common value | widen the scope; write the placeholder into the quarantined copy by hand; `-form FILE:LINE=urlenc` (or `=bare`); `-accept NAME` after checking the places |
+| `roundtrip` | the result does not expand back to the quarantined file byte for byte | write the placeholders by hand |
+| `tree` | a directory or symlink in the way in the tree, a secret file that is in the tree | fix the tree |
+
+In `-form`, FILE is the repository path or the live path. For a `-base58`
+key the choice of transform is never ambiguous for escapes, so mark our own
+keys `-base58`. A short value counts only as a whole token (no letter,
+digit, `_` or `-` next to it) and only inside the key's scope. A binary
+file is not scanned statistically yet; it is blocked if it holds a known
+value or cannot be read fully, until `segscan allow path FILE`.
+
+### 9.4 `-apply` and `-drop`
+
+    segscan import -apply [-accept NAME] [-form FILE:LINE=T] [PATH...]
+    segscan import -drop [PATH...]
+
+`-apply` checks every selected file as `-status` does and, only if none is
+blocked, writes them into the tree, secret files into the keystore, and the
+manifest; then they leave the quarantine. With paths (repository paths, or
+directories of them) it takes those files only, so the ready ones can go in
+while others are still being reviewed. `-drop` forgets quarantined files
+(all of them without paths). The quarantine is local to this clone and is
+never pushed.
+
+### 9.5 Secret files
+
     sudo segscan import -node n1 -secret htpasswd /etc/nginx/.htpasswd
 
-`import` copies each live file to `nodes/<node>/<path>`, replaces every
-value of every key by its placeholder, and records type, mode, owner and
-group in the manifest. `-n` prints what it would do. Run it from the
-checkout; it does not run git, so it is safe under `sudo`. It reads the
-live file without following symlinks on the way; a symlink is imported as
-a symlink (type `l`). A new node directory (`nodes/n9`) is created. Directories are not walked: give the files
-(`$(find /etc/nginx -type f)`).
-
-It searches each value in its bare form, under every transform and every
-pair of transforms (and longer chains the repository uses), and writes the
-placeholder with the matching transforms. It stops and writes **nothing**,
-for all files given, when:
-
-| Problem | What to do |
-|---|---|
-| a value outside the key's `-scope` | widen the scope, or it really is a leak |
-| the forms of two keys overlap (`abc` and `abcdef`) | write that placeholder by hand |
-| one text fits several transforms (an alphanumeric value is the same bare, `urlenc`ed and `xml`-escaped) | `-form FILE:LINE=urlenc` (or `=bare`), or write the placeholder by hand; the next import keeps it |
-| a short or common value (`on`, `admin`): it would replace ordinary text too | check the listed places, then `-accept <name>`; or narrow the scope |
-| a value left after replacement (a retired value, a line of a secret file) | it is a leak; remove it on the node |
-| a binary file with a value in it, or one that cannot be fully read | `-secret <name>`, or `path:<glob>` in `.sec/allow` for a harmless binary |
-| the result does not expand back to the live file byte for byte | write the placeholders by hand |
-
-For a `-base58` key the choice of transform is never ambiguous for escapes,
-so mark our own keys `-base58`. A short value counts only as a whole token
-(no letter, digit, `_` or `-` next to it) and only inside the scope.
-
-`-secret <name>` stores the file in the keystore (`files/<name>`) and adds a
-type `s` entry; the file never enters the tree. Use it for `.htpasswd`
-(salted hashes cannot be placeholders), `.env` files, PEM keys. A PKCS#12
-bundle deployed by hand can live in `files/` too: check 6 keeps searching
-for it.
-
-It prints, per file, the keys replaced and how often, and the number of
-statistical findings left (`-v` shows them).
+The one file given is a secret file: on `-apply` it goes to the keystore
+(`files/<name>`) with a type `s` entry in the manifest, and never into the
+tree. Use it for `.htpasswd` (salted hashes cannot be placeholders), `.env`
+files, PEM keys. It must go under a node root, since only the manifest
+says where it is deployed. A PKCS#12 bundle deployed by hand can live in
+`files/` too: check 6 keeps searching for it.
 
 ## 10. `segscan expand -to`: from the repository to a node
 
@@ -555,5 +643,5 @@ protect what comes next. The safe order:
 | Code | Meaning |
 |---|---|
 | 0 | clean |
-| 1 | findings (`scan`, `diff`, `hook`) or problems (`check`, `key check`, `import`, `expand`); `import` and `expand` wrote nothing |
+| 1 | findings (`scan`, `diff`, `hook`) or problems (`check`, `key check`, `import`, `expand`); `import -apply` and `expand` wrote nothing |
 | 2 | error: bad arguments, invalid `.sec/` files where they are needed, a refused `key rm` or `key set`, a missing or untrusted keystore, git failures |

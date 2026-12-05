@@ -504,6 +504,16 @@ placeholder, and the deploy machine fills in the value with `key set` when
 
 ### 6.3 `import` (node -> repository)
 
+Since the quarantine (12.11) `import` runs in two steps: the live files go
+as they are into `.git/segscan-import/`, and `import -apply` does what
+follows below (replacement, round trip, check 6, manifest) on the
+quarantined copies, and also refuses a file with a statistical finding that
+`.sec/allow` does not cover. `-node N` is short for `-map /=<node root>`;
+`-map SRC=DST` puts a live path prefix anywhere in the repository, and
+only files under a node root get manifest entries. The rules for reading
+the live files and writing the tree below still hold; MANUAL.md section 9
+has the procedure.
+
 ```
 sudo segscan import [-n] -node <node> <abs-path>...
 ```
@@ -1144,3 +1154,22 @@ and tests intact.
     - Symlink targets are searched like file content. A `keys` line whose
       value is outside the alphabet is reported by `key check`, searched by
       check 6, unusable for `expand`, and retired by the next `key set`.
+11. Import goes through a quarantine. A key in the working tree is the
+    ordinary state of an import, one in a commit is a leak, one pushed is a
+    failure; and which values a set of live files holds is mostly found out
+    only after looking at them, so replacing the known values while copying
+    protects little. `import` copies the live files as they are into
+    `.git/segscan-import/` (0700), where git cannot add them (not even with
+    `-f`) and `git clean` leaves them; a copy of the whole clone (`tar`,
+    `rsync`) still takes them along, which the manual says, with the
+    exclusions to use; the user reviews them there with the usual
+    tools (scan, an editor, `key add/set` with the value piped from the copy,
+    `allow fp`), and `import -apply` moves them into the tree only when the
+    known values are replaced, the round trip holds, check 6 finds nothing
+    and every statistical finding is allowlisted. The replacement happens at
+    `-apply`, so keys added during the review need no new import. The
+    rights of the live files travel with the copies and reach the manifest
+    on `-apply`, for files under a node root only: `-map` can put live files
+    anywhere in the repository (a container's configuration), and the
+    deploy trees (`roots`) are only the part segscan deploys; the scan
+    always covers the whole repository.

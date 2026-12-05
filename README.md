@@ -231,8 +231,10 @@ On the deploy machine (with the keystore):
 
     segscan key set ch_sts [-gen 32]   # a value from stdin, or a random base58 one
     segscan key check [-weak]          # names <-> keystore
-    sudo segscan import -node n1 /etc/nginx/nginx.conf
-                                       # live file -> tree, values -> placeholders
+    sudo segscan import -node n1 -list etc.list
+                                       # live files -> quarantine in .git, as they are
+    segscan import                     # what blocks: unknown secrets, ambiguities
+    segscan import -apply              # values -> placeholders, into the tree
     segscan expand -node n1 -to /srv/stage/n1
                                        # tree -> staging directory, placeholders -> values
 
