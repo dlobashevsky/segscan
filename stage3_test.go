@@ -1018,3 +1018,58 @@ func TestCLIImportChainsOutsideNodeRoots(t *testing.T) {
 		t.Errorf("check after -apply: exit %d\n%s", code, out)
 	}
 }
+
+func TestCLIExpandFrom(t *testing.T) {
+	r, _ := newKSRepo(t)
+	v := "Zx81kq9PmW3vT7bRq2"
+	r.setKey("a", v, "-base58")
+	ph := placeholderOf(r, "a")
+	r.write("dockers/app/.etc/app.ini", "token = "+ph+"\nmode = fast\n")
+	r.write("dockers/app/.etc/sub/b.ini", "x = 1\n")
+	os.Symlink("app.ini", filepath.Join(r.dir, "dockers/app/.etc/current.ini"))
+	r.write("dockers/app/.etc/blob.bin", "\x00\x01\x02")
+	to := filepath.Join(t.TempDir(), "stage")
+	out := r.must("segscan", "expand", "-from", "dockers/app/.etc", "-to", to)
+	if !strings.Contains(out, "/app.ini") || !strings.Contains(out, "/sub/b.ini") {
+		t.Errorf("expand -from listed:\n%s", out)
+	}
+	if data, _ := os.ReadFile(filepath.Join(to, "app.ini")); string(data) != "token = "+v+"\nmode = fast\n" {
+		t.Errorf("app.ini: %q", data)
+	}
+	if l, _ := os.Readlink(filepath.Join(to, "current.ini")); l != "app.ini" {
+		t.Errorf("link %q", l)
+	}
+	if data, _ := os.ReadFile(filepath.Join(to, "blob.bin")); string(data) != "\x00\x01\x02" {
+		t.Errorf("binary: %q", data)
+	}
+	if st, _ := os.Stat(filepath.Join(to, "sub/b.ini")); st == nil || st.Mode().Perm() != 0o600 {
+		t.Errorf("mode %v", st)
+	}
+	if out := r.must("segscan", "expand", "-from", "dockers/app/.etc", "-to", to); out != "" {
+		t.Errorf("second run changed:\n%s", out)
+	}
+	// A path selects part of it.
+	to2 := filepath.Join(t.TempDir(), "s2")
+	if out := r.must("segscan", "expand", "-from", "dockers/app/.etc", "-to", to2, "/sub"); strings.Contains(out, "app.ini") || !strings.Contains(out, "/sub/b.ini") {
+		t.Errorf("selected:\n%s", out)
+	}
+	// Problems are collected and nothing is written.
+	r.must("segscan", "key", "add", "nv")
+	r.write("dockers/app/.etc/c.ini", "y = "+placeholderOf(r, "nv")+"\n")
+	to3 := filepath.Join(t.TempDir(), "s3")
+	if _, errs, code := r.run("segscan", "expand", "-from", "dockers/app/.etc", "-to", to3); code != 1 || !strings.Contains(errs, "no value for nv") {
+		t.Errorf("missing value: exit %d %s", code, errs)
+	}
+	if _, err := os.Stat(to3); !os.IsNotExist(err) {
+		t.Error("written despite a problem")
+	}
+	// Refusals: a node tree, .sec, outside the repository, both -node and -from.
+	r.write("nodes/n1/etc/x.conf", "x\n")
+	for _, args := range [][]string{
+		{"-from", "nodes/n1"}, {"-from", "nodes/n1/etc"}, {"-from", ".sec"}, {"-from", "../x"}, {"-from", "dockers", "-node", "n1"},
+	} {
+		if _, _, code := r.run("segscan", append(append([]string{"expand"}, args...), "-to", filepath.Join(t.TempDir(), "x"))...); code != 2 {
+			t.Errorf("expand %v: exit %d", args, code)
+		}
+	}
+}

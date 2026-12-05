@@ -660,8 +660,13 @@ the keystore, with `-secret <name>`.
 ### 6.4 `expand` (repository -> node)
 
 ```
-segscan expand [-n] -node <node> (-to <dir> | -install <root>) [path...]
+segscan expand [-n] (-node <node> | -from <repo dir>) (-to <dir> | -install <root>) [path...]
 ```
+
+`-from <repo dir>` (with `-to` only) expands a directory outside the node
+trees, which has no manifest: every regular file and symlink below it, at
+its path relative to it (a container's configuration brought in with
+`import -map`, 12.11). A directory in a node tree is refused there.
 
 Needs the keystore.
 
