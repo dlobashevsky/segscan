@@ -304,3 +304,17 @@ func walkDirs(dfd int, rel string, create bool) (int, error) {
 	}
 	return fd, nil
 }
+
+// rmdirAt removes the empty directory name in dfd; a non-empty one stays
+// (ENOTEMPTY).
+func rmdirAt(dfd int, name string) error {
+	p, err := syscall.BytePtrFromString(name)
+	if err != nil {
+		return err
+	}
+	const atRemoveDir = 0x200
+	if _, _, e := syscall.Syscall(syscall.SYS_UNLINKAT, uintptr(dfd), uintptr(unsafe.Pointer(p)), atRemoveDir); e != 0 {
+		return e
+	}
+	return nil
+}

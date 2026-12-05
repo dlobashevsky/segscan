@@ -125,7 +125,11 @@ func (q *quarantine) put(e *qEntry, data []byte) error {
 	defer syscall.Close(pfd)
 	base := path.Base(e.RP)
 	if st, err := lstatAt(pfd, base); err == nil && st.Mode&syscall.S_IFMT == syscall.S_IFDIR {
-		return fmt.Errorf("%s: a quarantined directory is in the way; segscan import -drop first", e.RP)
+		// An empty directory left from earlier entries goes; one with
+		// quarantined files below it is in the way.
+		if err := rmdirAt(pfd, base); err != nil {
+			return fmt.Errorf("%s: quarantined files are below it; segscan import -drop %s first", e.RP, e.RP)
+		}
 	}
 	if e.Type == "l" {
 		err = symlinkAt(pfd, string(data), base)
@@ -162,6 +166,18 @@ func (q *quarantine) remove(e *qEntry) {
 	if pfd, err := walkDirs(q.fd, path.Join("files", path.Dir(e.RP)), false); err == nil {
 		syscall.Unlinkat(pfd, path.Base(e.RP))
 		syscall.Close(pfd)
+	}
+	// Prune the directories this left empty, up to files/.
+	for dir := path.Dir(e.RP); dir != "." && dir != "/"; dir = path.Dir(dir) {
+		pfd, err := walkDirs(q.fd, path.Join("files", path.Dir(dir)), false)
+		if err != nil {
+			break
+		}
+		err = rmdirAt(pfd, path.Base(dir))
+		syscall.Close(pfd)
+		if err != nil {
+			break // not empty: neither is anything above it
+		}
 	}
 	if i := q.find(e.RP); i >= 0 {
 		q.entries = append(q.entries[:i], q.entries[i+1:]...)

@@ -910,3 +910,30 @@ func TestCLIImportPendingSecret(t *testing.T) {
 		t.Error("the copy reached the tree")
 	}
 }
+
+func TestCLIImportQuarantineDirs(t *testing.T) {
+	r, _ := newKSRepo(t)
+	live := t.TempDir()
+	mkLive(t, live, "etc/dir/x.conf", "x=1\n")
+	r.must("segscan", "import", "-node", "n1", live+"/etc/dir")
+	r.must("segscan", "import", "-drop")
+	if _, err := os.Stat(filepath.Join(r.dir, ".git", quarDir, "files/nodes")); !os.IsNotExist(err) {
+		t.Error("empty directories left in the quarantine")
+	}
+	// The live directory became a file: it imports to the same place.
+	os.RemoveAll(filepath.Join(live, "etc/dir"))
+	mkLive(t, live, "etc/dir", "now a file\n")
+	r.must("segscan", "import", "-node", "n1", live+"/etc/dir")
+	// An empty directory left in the way (by an older segscan) is removed.
+	mkLive(t, live, "etc/old", "old\n")
+	os.MkdirAll(filepath.Join(r.dir, ".git", quarDir, "files/nodes/n1"+live+"/etc/old"), 0o700)
+	r.must("segscan", "import", "-node", "n1", live+"/etc/old")
+	// A directory with a quarantined file below it is still in the way.
+	mkLive(t, live, "etc/sub/y.conf", "y=1\n")
+	r.must("segscan", "import", "-node", "n1", live+"/etc/sub")
+	os.RemoveAll(filepath.Join(live, "etc/sub"))
+	mkLive(t, live, "etc/sub", "file\n")
+	if _, errs, code := r.run("segscan", "import", "-node", "n1", live+"/etc/sub"); code == 0 || !strings.Contains(errs, "import -drop") {
+		t.Errorf("a non-empty quarantined directory in the way: exit %d %s", code, errs)
+	}
+}
