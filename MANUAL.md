@@ -312,8 +312,13 @@ Which values a set of live files holds is mostly found out only after
 looking at them, so `import` does not put them into the tree at once. It
 copies them, as they are, into a quarantine inside `.git`
 (`.git/segscan-import/`, mode 0700): git cannot add anything from there,
-not even with `git add -f`, and `git clean`, `tar` or `rsync` of the tree
-do not touch it. There you review them with the usual tools, add the keys
+not even with `git add -f`, so nothing quarantined reaches a commit or a
+push, and `git clean -fdx` leaves it alone. It is still a file on disk in
+the clone: a copy of the whole clone (`tar`, `rsync -a`, a backup, a copy
+to another machine) takes `.git` and the quarantine with it. Finish the
+import (`-apply` or `-drop`) before copying the clone, or exclude it:
+`tar --exclude=.git/segscan-import`, `rsync --exclude=/.git/segscan-import`.
+There you review them with the usual tools, add the keys
 you find and allowlist the noise; `import -apply` moves a file into the
 tree only when every known value in it is replaced by its placeholder and
 nothing the statistical scanner or check 6 finds is left unresolved.

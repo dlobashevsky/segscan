@@ -1159,8 +1159,10 @@ and tests intact.
     failure; and which values a set of live files holds is mostly found out
     only after looking at them, so replacing the known values while copying
     protects little. `import` copies the live files as they are into
-    `.git/segscan-import/` (0700), where git cannot add them and tools that
-    walk the tree do not see them; the user reviews them there with the usual
+    `.git/segscan-import/` (0700), where git cannot add them (not even with
+    `-f`) and `git clean` leaves them; a copy of the whole clone (`tar`,
+    `rsync`) still takes them along, which the manual says, with the
+    exclusions to use; the user reviews them there with the usual
     tools (scan, an editor, `key add/set` with the value piped from the copy,
     `allow fp`), and `import -apply` moves them into the tree only when the
     known values are replaced, the round trip holds, check 6 finds nothing

@@ -12,8 +12,9 @@ package main
 //
 // A value in the working tree is the ordinary state of an import; one in a
 // commit is a leak. So the live files land first where git cannot reach
-// them: inside .git, which no git add, git clean, tar or rsync of the tree
-// touches. They are reviewed there with the usual tools, keys are added,
+// them: inside .git, which no git add (not even -f) and no git clean
+// touches. A copy of the whole clone (tar, rsync) still takes them along;
+// MANUAL.md 9.1 says so. They are reviewed there with the usual tools, keys are added,
 // noise is allowlisted, and -apply moves them into the tree only when the
 // known values are replaced and nothing the statistical scanner or check 6
 // finds is left unresolved.
