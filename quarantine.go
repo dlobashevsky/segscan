@@ -558,7 +558,6 @@ func reviewQuarantine(r *repoView, filter []string, o importOpts, apply bool) {
 	}
 
 	var results []*qResult
-	blocked := 0
 	for _, e := range todo {
 		res := &qResult{e: e}
 		results = append(results, res)
@@ -623,8 +622,18 @@ func reviewQuarantine(r *repoView, filter []string, o importOpts, apply bool) {
 			if len(rep.problems) > 0 {
 				break
 			}
+			// Placeholders written into the copy by hand count: the
+			// result must expand to what the copy expands to, and those
+			// placeholders must be valid themselves.
+			want, perrs := expandText(data, e.RP, r.names, ks.keys)
+			for _, pe := range perrs {
+				add(0, 0, "placeholder", "%s", strings.TrimPrefix(pe, e.RP+":"))
+			}
+			if len(perrs) > 0 {
+				break
+			}
 			back, errs := expandText(rep.out, e.RP, r.names, ks.keys)
-			if len(errs) > 0 || !bytes.Equal(back, data) {
+			if len(errs) > 0 || !bytes.Equal(back, want) {
 				add(0, 0, "roundtrip", "the result does not expand back to the quarantined file")
 				break
 			}
@@ -655,15 +664,16 @@ func reviewQuarantine(r *repoView, filter []string, o importOpts, apply bool) {
 				res.note = strings.Join(parts, ", ")
 			}
 		}
-		if len(res.problems) > 0 {
-			blocked++
-		}
 	}
 
+	// Blocked is decided from every result's problems, after the loop, so
+	// no early exit from it (a copy that cannot be read) can be missed.
+	blocked := 0
 	for _, res := range results {
 		state := "ready"
 		if len(res.problems) > 0 {
 			state = "blocked"
+			blocked++
 		}
 		fmt.Printf("%s\t%s\t%s\t%s\n", state, res.e.RP, res.e.Src, res.note)
 		for _, p := range res.problems {

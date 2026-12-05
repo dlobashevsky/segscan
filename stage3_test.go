@@ -853,3 +853,40 @@ func TestCLIImportQuarantine(t *testing.T) {
 		t.Errorf("-list:\n%s", out)
 	}
 }
+
+// Findings of the review of the quarantine.
+func TestCLIImportQuarantineReview(t *testing.T) {
+	r, _ := newKSRepo(t)
+	v := "Zx81kq9PmW3vT7bRq2"
+	r.setKey("a", v, "-base58")
+	live := t.TempDir()
+	// A placeholder written into the copy by hand is accepted; a broken one
+	// is reported.
+	src := mkLive(t, live, "etc/h.conf", "x=abcDEF123ghiJKL456\ny="+v+"\n")
+	r.setKey("alnum", "abcDEF123ghiJKL456")
+	r.must("segscan", "import", "-node", "n1", src)
+	q := filepath.Join(r.dir, ".git", quarDir, "files/nodes/n1"+src)
+	os.WriteFile(q, []byte("x="+strings.TrimSuffix(placeholderOf(r, "alnum"), "!")+":urlenc!\ny="+v+"\n"), 0o600)
+	r.must("segscan", "import", "-apply")
+	if got := r.read("nodes/n1" + src); got != "x="+strings.TrimSuffix(placeholderOf(r, "alnum"), "!")+":urlenc!\ny="+placeholderOf(r, "a")+"\n" {
+		t.Errorf("hand-written placeholder:\n%s", got)
+	}
+	src2 := mkLive(t, live, "etc/h2.conf", "y=1\n")
+	r.must("segscan", "import", "-node", "n1", src2)
+	q2 := filepath.Join(r.dir, ".git", quarDir, "files/nodes/n1"+src2)
+	os.WriteFile(q2, []byte("y=!SECKEY_nosuch_"+newUUID()+"!\n"), 0o600)
+	if out, _, code := r.run("segscan", "import", "-status"); code != 1 || !strings.Contains(out, "\tplaceholder\t") {
+		t.Errorf("broken hand-written placeholder: exit %d\n%s", code, out)
+	}
+	r.must("segscan", "import", "-drop")
+	// A copy that disappeared blocks -apply, and the tree file is kept.
+	r.write("nodes/n1"+src2, "kept\n")
+	r.must("segscan", "import", "-node", "n1", src2)
+	os.Remove(q2)
+	if _, _, code := r.run("segscan", "import", "-apply"); code != 1 {
+		t.Errorf("-apply with a missing copy: exit %d", code)
+	}
+	if got := r.read("nodes/n1" + src2); got != "kept\n" {
+		t.Errorf("the tree file was overwritten: %q", got)
+	}
+}
