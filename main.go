@@ -894,7 +894,8 @@ func cmdHook(args []string) {
 	}
 	m = combine(m, baseModel)
 	cmd := exec.Command("git", "-c", "core.quotepath=off", "diff", "--cached", "-U0",
-		"--no-color", "--no-ext-diff", "--no-textconv", "--diff-filter=ACMRT")
+		"--no-color", "--no-ext-diff", "--no-textconv", "--diff-filter=ACMRT",
+		"--src-prefix=a/", "--dst-prefix=b/") // whatever diff.noprefix or diff.mnemonicPrefix say
 	out, err := cmd.StdoutPipe()
 	if err != nil {
 		die(err)

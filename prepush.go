@@ -128,6 +128,10 @@ func pushScan(c *common, top, lref, tip string, revs []string) bool {
 		// T: a symlink replaced by a file brings the file's lines in.
 		// --no-textconv: the committed bytes, not a filter's view of them.
 		"--no-ext-diff", "--no-textconv", "--diff-filter=ACMRT", "--format=commit %H",
+		// The output must not depend on the user's git configuration: the
+		// root commit's patch (log.showRoot), the path prefixes the scan
+		// strips (diff.noprefix, diff.mnemonicPrefix).
+		"--root", "--src-prefix=a/", "--dst-prefix=b/",
 		// A merge shows its diff against the first parent, so a line written
 		// while resolving it is scanned too (git log shows none by default).
 		"--diff-merges=first-parent"}, revs...)

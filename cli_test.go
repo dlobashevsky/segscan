@@ -894,3 +894,23 @@ func TestCLIPrePushScan(t *testing.T) {
 		t.Errorf("init -hooks rewrote an up-to-date hook: %s", errs)
 	}
 }
+
+// The scans do not depend on the user's git configuration.
+func TestCLIScansIgnoreGitConfig(t *testing.T) {
+	r := newRepo(t)
+	r.must("git", "config", "log.showRoot", "false")
+	r.must("git", "config", "diff.noprefix", "true")
+	r.must("segscan", "init", "-no-keystore")
+	r.write("app.conf", "token = Zx81kq9PmW3vT7bRq2Lp4Hy6\n")
+	r.must("git", "add", "-A")
+	if out, _, _ := r.run("segscan", "hook", "-warn"); !strings.Contains(out, "\tapp.conf\t") {
+		t.Errorf("pre-commit scan with diff.noprefix:\n%s", out)
+	}
+	r.must("git", "-c", "core.hooksPath=/dev/null", "commit", "-q", "-m", "root")
+	remote := t.TempDir()
+	r.must("git", "init", "-q", "--bare", remote)
+	r.must("git", "remote", "add", "origin", remote)
+	if out, errs, code := r.run("git", "push", "-q", "origin", "main"); code == 0 || !strings.Contains(out+errs, "\tapp.conf\t") {
+		t.Errorf("pre-push scan of a root commit with log.showRoot=false: exit %d\n%s%s", code, out, errs)
+	}
+}
