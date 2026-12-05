@@ -844,6 +844,25 @@ func TestCLIPrePushScan(t *testing.T) {
 	if _, errs, code := r.run("git", "push", "-q", "origin", "main"); code != 0 || strings.Contains(errs, "suspicious") {
 		t.Errorf("push_scan = off: exit %d\n%s", code, errs)
 	}
+	// A token written only while resolving a merge is scanned too.
+	r.write(".sec/config", cfg)
+	r.must("git", "commit", "-q", "-am", "push_scan back to block")
+	r.must("git", "push", "-q", "--no-verify", "origin", "main")
+	r.must("git", "checkout", "-q", "-b", "side")
+	r.write("side.conf", "x = 1\n")
+	r.must("git", "add", "side.conf")
+	r.must("git", "commit", "-q", "-m", "side")
+	r.must("git", "checkout", "-q", "main")
+	r.write("main.conf", "y = 1\n")
+	r.must("git", "add", "main.conf")
+	r.must("git", "commit", "-q", "-m", "main")
+	r.must("git", "merge", "-q", "--no-commit", "side")
+	r.write("merge.conf", "token = Pq8Wn3Ld6Kj2Hg5Fz9Mx4Rb7\n")
+	r.must("git", "add", "merge.conf")
+	r.must("git", "-c", "core.hooksPath=/dev/null", "commit", "-q", "-m", "merge")
+	if out, errs, code := r.run("git", "push", "-q", "origin", "main"); code == 0 || !strings.Contains(out+errs, "merge.conf") {
+		t.Errorf("a token added in a merge commit was pushed: exit %d\n%s%s", code, out, errs)
+	}
 	// init -hooks brings an old hook up to date, and only the hooks.
 	r.write(".sec/hooks/pre-push", "#!/bin/sh\nexit 0\n")
 	_, errs, _ = r.run("segscan", "init", "-hooks")
