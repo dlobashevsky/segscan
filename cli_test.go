@@ -793,3 +793,124 @@ func TestCLIScanAllowFromAnywhere(t *testing.T) {
 		t.Errorf("check -staged:\n%s", out)
 	}
 }
+
+func TestCLIPrePushScan(t *testing.T) {
+	r := newRepo(t)
+	r.must("segscan", "init", "-no-keystore")
+	r.must("git", "add", "-A")
+	r.must("git", "commit", "-q", "-m", "sec")
+	remote := t.TempDir()
+	r.must("git", "init", "-q", "--bare", remote)
+	r.must("git", "remote", "add", "origin", remote)
+	r.must("git", "push", "-q", "origin", "main")
+	// A random token that is no known value: the pre-commit hook only warns
+	// (hook_scan = warn), the push is blocked (push_scan = block, the default).
+	r.write("app.conf", "token = Zx81kq9PmW3vT7bRq2Lp4Hy6\n")
+	r.must("git", "add", "app.conf")
+	r.must("git", "commit", "-q", "-m", "token")
+	out, errs, code := r.run("git", "push", "-q", "origin", "main")
+	if code == 0 || !strings.Contains(errs, "push blocked (push_scan = block)") || !strings.Contains(out+errs, "app.conf") {
+		t.Fatalf("pre-push let an unknown random token through: exit %d\n%s%s", code, out, errs)
+	}
+	// Allowlisted in a new commit: the pushed tip's .sec/allow counts.
+	fp := ""
+	scanOut, _, _ := r.run("segscan", "scan", "-no-header", "app.conf")
+	for _, l := range strings.Split(scanOut, "\n") {
+		if f := strings.Split(l, "\t"); len(f) > 9 {
+			fp = f[9]
+		}
+	}
+	if fp == "" {
+		t.Fatal("no fp")
+	}
+	r.write(".sec/allow", r.read(".sec/allow")+fp+"\n")
+	r.must("git", "commit", "-q", "-am", "allow")
+	if out, errs, code := r.run("git", "push", "-q", "origin", "main"); code != 0 {
+		t.Errorf("push after allowlisting in the tip: exit %d\n%s%s", code, out, errs)
+	}
+	// push_scan = warn prints and lets it through; off is silent.
+	r.write("b.conf", "secret = Hy7Gt5Rf4Ed3Ws2Qa1Zx9Kp3\n")
+	cfg := r.read(".sec/config")
+	r.write(".sec/config", cfg+"push_scan = warn\n")
+	r.must("git", "add", "-A")
+	r.must("git", "commit", "-q", "-m", "b")
+	if _, errs, code := r.run("git", "push", "-q", "origin", "main"); code != 0 || !strings.Contains(errs, "not blocking (push_scan = warn)") {
+		t.Errorf("push_scan = warn: exit %d\n%s", code, errs)
+	}
+	r.write("c.conf", "secret = Qa1Ws2Ed3Rf4Tg5Yh6Uj7Ik8\n")
+	r.write(".sec/config", cfg+"push_scan = off\n")
+	r.must("git", "add", "-A")
+	r.must("git", "commit", "-q", "-m", "c")
+	if _, errs, code := r.run("git", "push", "-q", "origin", "main"); code != 0 || strings.Contains(errs, "suspicious") {
+		t.Errorf("push_scan = off: exit %d\n%s", code, errs)
+	}
+	// A token written only while resolving a merge is scanned too.
+	r.write(".sec/config", cfg)
+	r.must("git", "commit", "-q", "-am", "push_scan back to block")
+	r.must("git", "push", "-q", "--no-verify", "origin", "main")
+	r.must("git", "checkout", "-q", "-b", "side")
+	r.write("side.conf", "x = 1\n")
+	r.must("git", "add", "side.conf")
+	r.must("git", "commit", "-q", "-m", "side")
+	r.must("git", "checkout", "-q", "main")
+	r.write("main.conf", "y = 1\n")
+	r.must("git", "add", "main.conf")
+	r.must("git", "commit", "-q", "-m", "main")
+	r.must("git", "merge", "-q", "--no-commit", "side")
+	r.write("merge.conf", "token = Pq8Wn3Ld6Kj2Hg5Fz9Mx4Rb7\n")
+	r.must("git", "add", "merge.conf")
+	r.must("git", "-c", "core.hooksPath=/dev/null", "commit", "-q", "-m", "merge")
+	if out, errs, code := r.run("git", "push", "-q", "origin", "main"); code == 0 || !strings.Contains(out+errs, "merge.conf") {
+		t.Errorf("a token added in a merge commit was pushed: exit %d\n%s%s", code, out, errs)
+	}
+	// A symlink replaced by a file (a type change), and a textconv filter
+	// that would hide the token: both are scanned, at commit and at push.
+	r.must("git", "push", "-q", "--no-verify", "origin", "main")
+	os.Symlink("main.conf", filepath.Join(r.dir, "t.conf"))
+	r.must("git", "add", "t.conf")
+	r.must("git", "commit", "-q", "-m", "link")
+	r.must("git", "push", "-q", "origin", "main")
+	os.Remove(filepath.Join(r.dir, "t.conf"))
+	r.write("t.conf", "token = Mx4Rb7Pq8Wn3Ld6Kj2Hg5Fz9\n")
+	r.write(".gitattributes", "*.hide diff=hide\n")
+	r.must("git", "config", "diff.hide.textconv", "sed d")
+	r.write("v.hide", "token = Wn3Ld6Kj2Hg5Fz9Mx4Rb7Pq8\n")
+	r.must("git", "add", "-A")
+	if out, _, _ := r.run("segscan", "hook", "-warn"); !strings.Contains(out, "t.conf") || !strings.Contains(out, "v.hide") {
+		t.Errorf("pre-commit scan missed a type change or a textconv path:\n%s", out)
+	}
+	r.must("git", "-c", "core.hooksPath=/dev/null", "commit", "-q", "-m", "type change")
+	out, errs, code = r.run("git", "push", "-q", "origin", "main")
+	if code == 0 || !strings.Contains(out+errs, "t.conf") || !strings.Contains(out+errs, "v.hide") {
+		t.Errorf("pre-push missed a type change or a textconv path: exit %d\n%s%s", code, out, errs)
+	}
+	// init -hooks brings an old hook up to date, and only the hooks.
+	r.write(".sec/hooks/pre-push", "#!/bin/sh\nexit 0\n")
+	_, errs, _ = r.run("segscan", "init", "-hooks")
+	if !strings.Contains(errs, "rewrote .sec/hooks/pre-push") || !strings.Contains(r.read(".sec/hooks/pre-push"), "segscan hook -push") {
+		t.Errorf("init -hooks: %s", errs)
+	}
+	if _, errs, _ = r.run("segscan", "init", "-hooks"); strings.Contains(errs, "rewrote") {
+		t.Errorf("init -hooks rewrote an up-to-date hook: %s", errs)
+	}
+}
+
+// The scans do not depend on the user's git configuration.
+func TestCLIScansIgnoreGitConfig(t *testing.T) {
+	r := newRepo(t)
+	r.must("git", "config", "log.showRoot", "false")
+	r.must("git", "config", "diff.noprefix", "true")
+	r.must("segscan", "init", "-no-keystore")
+	r.write("app.conf", "token = Zx81kq9PmW3vT7bRq2Lp4Hy6\n")
+	r.must("git", "add", "-A")
+	if out, _, _ := r.run("segscan", "hook", "-warn"); !strings.Contains(out, "\tapp.conf\t") {
+		t.Errorf("pre-commit scan with diff.noprefix:\n%s", out)
+	}
+	r.must("git", "-c", "core.hooksPath=/dev/null", "commit", "-q", "-m", "root")
+	remote := t.TempDir()
+	r.must("git", "init", "-q", "--bare", remote)
+	r.must("git", "remote", "add", "origin", remote)
+	if out, errs, code := r.run("git", "push", "-q", "origin", "main"); code == 0 || !strings.Contains(out+errs, "\tapp.conf\t") {
+		t.Errorf("pre-push scan of a root commit with log.showRoot=false: exit %d\n%s%s", code, out, errs)
+	}
+}

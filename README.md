@@ -244,7 +244,10 @@ outside their scope, files without a manifest entry, forbidden paths
 keystore, also on any known value (current or retired, in any of its
 forms, in text, binary files, gzip and ZIP). The pre-commit hook installed
 by `init` runs `check -staged` and then the statistical scan of the added
-lines as a warning; the pre-push hook runs `check -range`.
+lines as a warning; the pre-push hook runs `check -range` and the same
+statistical scan over the pushed commits, blocking by default
+(`push_scan` in `.sec/config`). After upgrading segscan, `segscan init
+-hooks` brings a repository's hooks up to date.
 
 Inside `.sec/` the model is `.sec/segscan.model`, the allowlist
 `.sec/allow`, and placeholders and UUIDs are not scored (`skip_uuids` in

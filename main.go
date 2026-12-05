@@ -834,7 +834,14 @@ func (c *common) fromIndex() bool {
 func cmdHook(args []string) {
 	fs, c := flags("hook")
 	warn := fs.Bool("warn", false, "print the findings but do not block the commit")
+	push := fs.String("push", "", "the pre-push hook: check and scan what git is about to push to this remote (refs on stdin)")
 	fs.Parse(args)
+	if *push != "" {
+		c.set = map[string]bool{}
+		fs.Visit(func(f *flag.Flag) { c.set[f.Name] = true })
+		cmdPrePush(c, *push)
+		return
+	}
 	c.fromStaged = true
 	c.finish(fs)
 	indexOnly := false
@@ -887,7 +894,8 @@ func cmdHook(args []string) {
 	}
 	m = combine(m, baseModel)
 	cmd := exec.Command("git", "-c", "core.quotepath=off", "diff", "--cached", "-U0",
-		"--no-color", "--no-ext-diff", "--diff-filter=ACMR")
+		"--no-color", "--no-ext-diff", "--no-textconv", "--diff-filter=ACMRT",
+		"--src-prefix=a/", "--dst-prefix=b/") // whatever diff.noprefix or diff.mnemonicPrefix say
 	out, err := cmd.StdoutPipe()
 	if err != nil {
 		die(err)

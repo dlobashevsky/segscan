@@ -295,6 +295,12 @@ func TestDefaultExcludesSec(t *testing.T) {
 }
 
 func TestSecConfigScanThresholds(t *testing.T) {
+	if cfg, err := parseSecConfig(nil, "p"); err != nil || cfg.PushScan != "block" {
+		t.Fatalf("push_scan default: %+v %v", cfg, err)
+	}
+	if _, err := parseSecConfig([]byte("push_scan = sometimes\n"), "p"); err == nil {
+		t.Error("push_scan = sometimes accepted")
+	}
 	cfg, err := parseSecConfig([]byte("scan_bpc = 4.5\nscan_minlen = 12\n"), "p")
 	if err != nil || cfg.ScanBpc != 4.5 || cfg.ScanMinLen != 12 {
 		t.Fatalf("%+v %v", cfg, err)

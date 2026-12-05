@@ -25,6 +25,7 @@ hook_scan   = warn
 # hook_model  = block        # pre-commit: model check of a changed .sec/segscan.model (off, warn, block)
 # scan_bpc    = 4.5          # statistical scan: report only findings of at least N bits per char
 # scan_minlen = 12           # statistical scan: ignore shorter random-looking strings
+push_scan   = block          # block | warn | off: the statistical scan of pushed commits
 forbid      = .htpasswd*, *.key, id_rsa*, id_ed25519*, id_ecdsa*
 `
 
@@ -37,29 +38,18 @@ exec segscan hook
 `
 
 const prePushHook = `#!/bin/sh
-# segscan: blocking checks of every pushed commit. Commits are taken as
-# already checked only if the destination advertises them now (ls-remote):
-# local remote-tracking refs can be stale or belong to another remote. If
-# ls-remote fails, the whole ancestry is checked.
+# segscan: every commit about to be pushed gets the blocking checks
+# (segscan check -range) and the statistical scan of the lines it adds
+# (push_scan in .sec/config). Commits the destination advertises now are
+# taken as checked; the logic is in segscan itself (segscan hook -push).
 command -v segscan >/dev/null 2>&1 || { echo "pre-push: segscan is not in PATH" >&2; exit 1; }
-known=$(git ls-remote "$1" 2>/dev/null | while read -r oid ref; do
-	git cat-file -e "$oid^{commit}" 2>/dev/null && printf ' ^%s' "$oid"
-done)
-while read -r lref loid rref roid; do
-	case "$loid" in *[!0]*) ;; *) continue ;; esac   # a deleted ref
-	# A tag on a blob or tree pushes that object, and check only reads
-	# commits: refuse rather than let it through unchecked.
-	git cat-file -e "$loid^{commit}" 2>/dev/null || {
-		echo "pre-push: $lref is not a commit; segscan cannot check it (git push --no-verify to push anyway)" >&2
-		exit 1
-	}
-	segscan check -range "$loid$known" || exit 1
-done
+exec segscan hook -push "$1"
 `
 
 func cmdInit(args []string) {
 	fs := flag.NewFlagSet("init", flag.ExitOnError)
 	noKS := fs.Bool("no-keystore", false, "do not create the keystore (a machine that only plans changes)")
+	hooksOnly := fs.Bool("hooks", false, "rewrite .sec/hooks/ with this segscan's hooks (after an upgrade), nothing else")
 	fs.Parse(args)
 	top, err := gitOut("rev-parse", "--show-toplevel")
 	if err != nil || top == "" {
@@ -89,6 +79,19 @@ func cmdInit(args []string) {
 	}
 	for _, f := range files {
 		p := secPath(top, f.name)
+		if *hooksOnly {
+			if !strings.HasPrefix(f.name, "hooks/") {
+				continue
+			}
+			if old, err := os.ReadFile(p); err == nil && string(old) == f.body {
+				continue
+			}
+			if err := atomicWrite(p, []byte(f.body), f.mode); err != nil {
+				die(err)
+			}
+			fmt.Fprintf(os.Stderr, "segscan: rewrote %s/%s (commit it)\n", secDir, f.name)
+			continue
+		}
 		if _, err := os.Lstat(p); err == nil {
 			continue
 		}
@@ -118,7 +121,7 @@ func cmdInit(args []string) {
 		}
 	}
 	fmt.Fprintf(os.Stderr, "segscan: core.hooksPath = %s\n", hooks)
-	if *noKS {
+	if *noKS || *hooksOnly {
 		return
 	}
 	cfg, err := loadSecConfig(top)

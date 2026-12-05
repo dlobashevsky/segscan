@@ -1031,7 +1031,16 @@ segscan check -staged || exit 1
 exec segscan hook          # warn, block or off: hook_scan
 ```
 
-`.sec/hooks/pre-push` runs `segscan check -range` for every pushed ref.
+`.sec/hooks/pre-push` is `exec segscan hook -push "$1"`, so a new segscan
+changes what it does without touching the repository (`segscan init -hooks`
+rewrites hooks of an older template). For every pushed ref it runs
+`segscan check -range`, then the statistical scan of the lines the pushed
+commits add (`git log -p -U0` over the same range), with the `.sec/config`,
+`.sec/allow` and model of the pushed tip; `push_scan` (`block` by default,
+`warn`, `off`) decides whether a finding stops the push. A key that reached
+a commit is still local; one that is pushed has to be rotated, so the push
+is where an unexamined finding blocks even while the pre-commit hook only
+warns (12.12).
 `-range` takes one string that is split at whitespace into `git rev-list`
 arguments, so `-range "A ^B ^C"` works. The range is the pushed commit minus
 the tips the destination advertises right now (`git ls-remote`), for those
@@ -1173,3 +1182,10 @@ and tests intact.
     anywhere in the repository (a container's configuration), and the
     deploy trees (`roots`) are only the part segscan deploys; the scan
     always covers the whole repository.
+12. The statistical scan runs at push too, blocking by default
+    (`push_scan = block`), while the pre-commit hook may only warn
+    (`hook_scan = warn`). Warning at commit keeps the work going while the
+    allowlist is built up; a finding nobody looked at must not leave the
+    machine, since a pushed key has to be rotated and a committed one can
+    still be rewritten locally. The allowlist of the pushed tip counts, so
+    a false positive is cleared by committing its fp and pushing again.
