@@ -890,3 +890,23 @@ func TestCLIImportQuarantineReview(t *testing.T) {
 		t.Errorf("the tree file was overwritten: %q", got)
 	}
 }
+
+func TestCLIImportPendingSecret(t *testing.T) {
+	r, _ := newKSRepo(t)
+	live := t.TempDir()
+	sec := mkLive(t, live, "etc/app/app.env", "password=Qm7Rt2Wx9Lp4Kz8Nv3Hy6\n")
+	cp := mkLive(t, live, "etc/app/copy.conf", "password=Qm7Rt2Wx9Lp4Kz8Nv3Hy6 # segscan:allow\n")
+	r.must("segscan", "import", "-node", "n1", "-secret", "appenv", sec)
+	r.must("segscan", "import", "-node", "n1", cp)
+	// Applying the copy alone, or both together: the quarantined secret
+	// file is searched before it is in the keystore.
+	for _, args := range [][]string{{"-apply", "nodes/n1" + cp}, {"-apply"}} {
+		out, _, code := r.run("segscan", append([]string{"import"}, args...)...)
+		if code != 1 || !strings.Contains(out, "a value of secret file appenv (quarantined)") {
+			t.Errorf("import %v: exit %d\n%s", args, code, out)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(r.dir, "nodes/n1"+cp)); !os.IsNotExist(err) {
+		t.Error("the copy reached the tree")
+	}
+}

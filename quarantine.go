@@ -535,7 +535,19 @@ func reviewQuarantine(r *repoView, filter []string, o importOpts, apply bool) {
 	}
 	chains := searchChains(extra)
 	kfs := buildKeyForms(r.names, ks, chains)
-	matcher := buildMatcher(ks, extra)
+	// Secret files waiting in the quarantine are searched as if they were
+	// in the keystore already, selected or not: none of their values may
+	// reach the tree, in this -apply or in one before them.
+	pending := *ks
+	pending.files = append([]ksFile{}, ks.files...)
+	for _, e := range q.entries {
+		if e.Type == "s" {
+			if data, err := q.read(e); err == nil && len(data) > 0 {
+				pending.files = append(pending.files, ksFile{Name: e.Secret + " (quarantined)", Data: data})
+			}
+		}
+	}
+	matcher := buildMatcher(&pending, extra)
 	allow := loadAllow("", true)
 	if data, link, err := r.read(secDir + "/allow"); err == nil && !link {
 		allow.add(data)
